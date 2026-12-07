@@ -4,23 +4,47 @@
 
 ## セットアップ
 
-Python 3.10以降とTkinterが必要です。プロジェクトフォルダーで統合アプリ用の仮想環境を作成し、依存パッケージをインストールしてください。
+Python 3.10以降とTkinterが必要です。以下のコマンドはプロジェクトフォルダーで実行してください。OSごとに統合アプリ用の仮想環境を作成し、依存パッケージをインストールします。別のOSで作成した `.venv` は使い回さないでください。
+
+### Windows（PowerShell / コマンドプロンプト）
+
+Pythonのインストール時に、Tkinter（Tcl/Tk）とPATHへの追加を有効にしてください。`start_gui.bat` をダブルクリックすると、仮想環境の作成と依存パッケージのインストールから起動まで自動で行えます。
+
+手動でセットアップする場合は、次を実行します。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+`python` が見つからず `py` が使える場合は、最初のコマンドを `py -3 -m venv .venv` に置き換えてください。`start_gui.bat` を使う場合は、`python` がPATHから実行できる必要があります。
+
+### macOS / Linux
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
-(./.venv/bin/)python -m pip install -r requirements.txt
+./.venv/bin/python -m pip install -r requirements.txt
 ```
 
 Linuxでは、PythonのTkinterパッケージが別途必要な場合があります（Ubuntu系では `python3-tk`）。
 
 ## 起動
 
-```bash
-(./.venv/bin/)python integrated_app.py
+Windows（PowerShell / コマンドプロンプト）:
+
+```powershell
+.\.venv\Scripts\python.exe integrated_app.py
 ```
 
-Windowsでは `start_gui.bat` をダブルクリックしても起動できます。初回は `.venv` の作成と依存パッケージのインストールを自動で行い、以降はコンソールを出さずにGUIだけを起動します。
+macOS / Linux:
+
+```bash
+./.venv/bin/python integrated_app.py
+```
+
+どちらの手順も仮想環境のPythonを直接指定するため、仮想環境の有効化（activate）は不要です。
+
+Windowsでは `start_gui.bat` をダブルクリックしても起動できます。初回は `.venv` の作成と依存パッケージのインストールを自動で行い、以降はコンソールを出さずにGUIだけを起動します。エラーの詳細を確認する場合は、上記の手動コマンドで起動してください。
 
 `cv2` が見つからない場合は、起動に使ったPython環境にOpenCVが入っていません。セットアップと起動で同じ仮想環境のPythonを使ってください。
 
