@@ -43,6 +43,8 @@ interface PointCanvasProps {
   onZoomLabelChange?: (label: string) => void;
 }
 
+type DecodedSource = ImageBitmap | HTMLImageElement;
+
 export const PointCanvas: React.FC<PointCanvasProps> = ({
   imageUrl,
   imageWidth,
@@ -57,9 +59,27 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
+  const imgRef = useRef<DecodedSource | null>(null);
+  const [imgStatus, setImgStatus] = useState<"loading" | "ready" | "error">("loading");
 
-  const [imgLoaded, setImgLoaded] = useState(false);
+  // Mutable state ref so draw() / scheduleDraw() never recreate or retrigger image loading
+  const stateRef = useRef({
+    imageWidth,
+    imageHeight,
+    points,
+    selectedIndex,
+    loupeEnabled,
+    imgStatus: "loading" as "loading" | "ready" | "error",
+    onZoomLabelChange,
+  });
+  stateRef.current.imageWidth = imageWidth;
+  stateRef.current.imageHeight = imageHeight;
+  stateRef.current.points = points;
+  stateRef.current.selectedIndex = selectedIndex;
+  stateRef.current.loupeEnabled = loupeEnabled;
+  stateRef.current.imgStatus = imgStatus;
+  stateRef.current.onZoomLabelChange = onZoomLabelChange;
+
   const viewRef = useRef({
     fitScale: 1,
     zoom: 1,
@@ -69,16 +89,8 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     height: 520,
   });
 
-  const dragRef = useRef<{
-    mode: "none" | "pan" | "vertex";
-    vertexIndex: number;
-    startClientX: number;
-    startClientY: number;
-    startPanX: number;
-    startPanY: number;
-    moved: boolean;
-  }>({
-    mode: "none",
+  const dragRef = useRef({
+    mode: "none" as "none" | "pan" | "vertex",
     vertexIndex: -1,
     startClientX: 0,
     startClientY: 0,
@@ -87,31 +99,18 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     moved: false,
   });
 
-  const hoverRef = useRef<{ active: boolean; imgX: number; imgY: number }>({
-    active: false,
-    imgX: 0,
-    imgY: 0,
-  });
-
+  const hoverRef = useRef({ active: false, imgX: 0, imgY: 0 });
   const rafRef = useRef<number | null>(null);
 
   const clampZoom = (z: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
 
-  const updateZoomLabel = useCallback(() => {
-    const v = viewRef.current;
-    onZoomLabelChange?.(`${Math.round(v.zoom * 100)}%`);
-  }, [onZoomLabelChange]);
-
   const clampPan = useCallback(() => {
     const v = viewRef.current;
+    const { imageWidth: iw, imageHeight: ih } = stateRef.current;
     const totalScale = v.fitScale * v.zoom;
-    const dispW = imageWidth * totalScale;
-    const dispH = imageHeight * totalScale;
+    const dispW = iw * totalScale;
+    const dispH = ih * totalScale;
     const margin = 80;
-    const minX = Math.min(v.width - dispW - margin, (v.width - dispW) / 2);
-    const maxX = Math.max(margin, (v.width - dispW) / 2);
-    const minY = Math.min(v.height - dispH - margin, (v.height - dispH) / 2);
-    const maxY = Math.max(margin, (v.height - dispH) / 2);
     if (dispW <= v.width) {
       v.panX = (v.width - dispW) / 2;
     } else {
@@ -122,18 +121,23 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     } else {
       v.panY = Math.max(v.height - dispH - margin, Math.min(margin, v.panY));
     }
-    void minX;
-    void maxX;
-    void minY;
-    void maxY;
-  }, [imageWidth, imageHeight]);
+  }, []);
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
-    const img = imgRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+
+    const {
+      imageWidth: iw,
+      imageHeight: ih,
+      points: pts,
+      selectedIndex: selIdx,
+      loupeEnabled: loupe,
+      imgStatus: status,
+    } = stateRef.current;
+    const img = imgRef.current;
 
     const dpr = window.devicePixelRatio || 1;
     const v = viewRef.current;
@@ -147,35 +151,37 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Optical inspection mat background
     ctx.fillStyle = "#16181D";
     ctx.fillRect(0, 0, v.width, v.height);
 
-    if (!img || !imgLoaded || imageWidth <= 0 || imageHeight <= 0) {
-      ctx.fillStyle = "#9CA3AF";
+    if (!img || status !== "ready" || iw <= 0 || ih <= 0) {
+      ctx.fillStyle = status === "error" ? "#FCA5A5" : "#CBD5E1";
       ctx.font = '13px "Inter", "Yu Gothic UI", sans-serif';
       ctx.textAlign = "center";
-      ctx.fillText("画像を読み込み中...", v.width / 2, v.height / 2);
+      ctx.fillText(
+        status === "error" ? "画像の読み込みに失敗しました" : "画像を読み込み中...",
+        v.width / 2,
+        v.height / 2
+      );
       ctx.restore();
       return;
     }
 
     const totalScale = v.fitScale * v.zoom;
-    const dispW = imageWidth * totalScale;
-    const dispH = imageHeight * totalScale;
+    const dispW = iw * totalScale;
+    const dispH = ih * totalScale;
 
     ctx.imageSmoothingEnabled = totalScale < CRISP_SCALE_THRESHOLD;
     ctx.drawImage(img, v.panX, v.panY, dispW, dispH);
 
-    // Draw polygon & edges
     const toScreen = (pt: [number, number]): [number, number] => [
       v.panX + pt[0] * totalScale,
       v.panY + pt[1] * totalScale,
     ];
 
-    const screenPts = points.map(toScreen);
-    const valid = points.length === 4 ? isQuadValid(points) : true;
-    const strokeColor = points.length === 4 && !valid ? "#EF4444" : "#2563EB";
+    const screenPts = pts.map(toScreen);
+    const valid = pts.length === 4 ? isQuadValid(pts) : true;
+    const strokeColor = pts.length === 4 && !valid ? "#EF4444" : "#3B82F6";
 
     if (screenPts.length >= 2) {
       ctx.beginPath();
@@ -185,7 +191,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       }
       if (screenPts.length === 4) {
         ctx.closePath();
-        ctx.fillStyle = valid ? "rgba(37, 99, 235, 0.14)" : "rgba(239, 68, 68, 0.16)";
+        ctx.fillStyle = valid ? "rgba(59, 130, 246, 0.16)" : "rgba(239, 68, 68, 0.18)";
         ctx.fill();
       }
       ctx.strokeStyle = strokeColor;
@@ -193,8 +199,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       ctx.stroke();
     }
 
-    // Hover guide line when placing next point
-    if (points.length > 0 && points.length < 4 && hoverRef.current.active && dragRef.current.mode === "none") {
+    if (pts.length > 0 && pts.length < 4 && hoverRef.current.active && dragRef.current.mode === "none") {
       const [hx, hy] = toScreen([hoverRef.current.imgX, hoverRef.current.imgY]);
       const last = screenPts[screenPts.length - 1];
       ctx.save();
@@ -204,16 +209,15 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       ctx.beginPath();
       ctx.moveTo(last[0], last[1]);
       ctx.lineTo(hx, hy);
-      if (points.length === 3) {
+      if (pts.length === 3) {
         ctx.lineTo(screenPts[0][0], screenPts[0][1]);
       }
       ctx.stroke();
       ctx.restore();
     }
 
-    // Draw corner vertices
     screenPts.forEach(([sx, sy], idx) => {
-      const isSelected = idx === selectedIndex;
+      const isSelected = idx === selIdx;
       ctx.beginPath();
       ctx.arc(sx, sy, isSelected ? 7.5 : 6, 0, Math.PI * 2);
       ctx.fillStyle = isSelected ? "#FFFFFF" : strokeColor;
@@ -222,23 +226,21 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       ctx.strokeStyle = isSelected ? "#2563EB" : "#FFFFFF";
       ctx.stroke();
 
-      // Label tag
       const tagText = `${idx + 1} ${POINT_LABELS[idx]}`;
       ctx.font = '600 11px "Inter", "Yu Gothic UI", sans-serif';
       const textW = ctx.measureText(tagText).width;
       const lx = sx + 10;
       const ly = sy - 10;
-      ctx.fillStyle = "rgba(22, 24, 29, 0.88)";
+      ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
       ctx.beginPath();
       ctx.roundRect(lx, ly - 13, textW + 10, 18, 4);
       ctx.fill();
-      ctx.fillStyle = "#F9FAFB";
+      ctx.fillStyle = "#F8FAFC";
       ctx.textAlign = "left";
       ctx.fillText(tagText, lx + 5, ly);
     });
 
-    // Optical Loupe overlay (top-right corner)
-    if (loupeEnabled && hoverRef.current.active) {
+    if (loupe && hoverRef.current.active) {
       const pad = 14;
       const lx = v.width - LOUPE_SIZE - pad;
       const ly = pad;
@@ -248,18 +250,17 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
 
       ctx.save();
       ctx.beginPath();
-      ctx.roundRect(lx, ly, LOUPE_SIZE, LOUPE_SIZE, 8);
+      ctx.roundRect(lx, ly, LOUPE_SIZE, LOUPE_SIZE, 10);
       ctx.clip();
 
-      ctx.fillStyle = "#111318";
+      ctx.fillStyle = "#0F172A";
       ctx.fillRect(lx, ly, LOUPE_SIZE, LOUPE_SIZE);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(img, sx, sy, srcSize, srcSize, lx, ly, LOUPE_SIZE, LOUPE_SIZE);
 
-      // Crosshair in loupe
       const cx = lx + LOUPE_SIZE / 2;
       const cy = ly + LOUPE_SIZE / 2;
-      ctx.strokeStyle = "rgba(37, 99, 235, 0.9)";
+      ctx.strokeStyle = "rgba(59, 130, 246, 0.9)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(cx, ly);
@@ -269,15 +270,15 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(lx, ly, LOUPE_SIZE, LOUPE_SIZE, 8);
+      ctx.roundRect(lx, ly, LOUPE_SIZE, LOUPE_SIZE, 10);
       ctx.stroke();
     }
 
     ctx.restore();
-  }, [imgLoaded, imageWidth, imageHeight, points, selectedIndex, loupeEnabled]);
+  }, []);
 
   const scheduleDraw = useCallback(() => {
     if (rafRef.current !== null) return;
@@ -287,19 +288,35 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     });
   }, [draw]);
 
+  // Redraw without reloading image whenever points/selection/loupe/status change
   useEffect(() => {
     scheduleDraw();
-  }, [points, selectedIndex, loupeEnabled, imgLoaded, scheduleDraw]);
+  }, [points, selectedIndex, loupeEnabled, imgStatus, scheduleDraw]);
 
-  // Load image whenever URL changes
+  // Load & decode image ONLY when imageUrl changes (prevents flicker loop)
   useEffect(() => {
-    setImgLoaded(false);
-    if (!imageUrl) return;
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      imgRef.current = img;
-      setImgLoaded(true);
+    let cancelled = false;
+    const prev = imgRef.current;
+    imgRef.current = null;
+    if (prev && typeof ImageBitmap !== "undefined" && prev instanceof ImageBitmap) {
+      prev.close();
+    }
+
+    if (!imageUrl) {
+      setImgStatus("loading");
+      return;
+    }
+
+    setImgStatus("loading");
+
+    const onReady = (decoded: DecodedSource) => {
+      if (cancelled) {
+        if (typeof ImageBitmap !== "undefined" && decoded instanceof ImageBitmap) {
+          decoded.close();
+        }
+        return;
+      }
+      imgRef.current = decoded;
       const v = viewRef.current;
       v.fitScale = Math.min(
         Math.max(0.05, (v.width - 32) / Math.max(1, imageWidth)),
@@ -307,13 +324,40 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       );
       v.zoom = 1.0;
       clampPan();
-      updateZoomLabel();
+      stateRef.current.onZoomLabelChange?.("100%");
+      setImgStatus("ready");
       scheduleDraw();
     };
-    img.src = imageUrl;
-  }, [imageUrl, imageWidth, imageHeight, clampPan, updateZoomLabel, scheduleDraw]);
 
-  // Resize observer
+    if (typeof createImageBitmap === "function") {
+      fetch(imageUrl)
+        .then((res) => {
+          if (!res.ok) throw new Error("Failed to fetch image");
+          return res.blob();
+        })
+        .then((blob) => createImageBitmap(blob))
+        .then(onReady)
+        .catch(() => {
+          if (cancelled) return;
+          const fallback = new Image();
+          fallback.crossOrigin = "anonymous";
+          fallback.onload = () => onReady(fallback);
+          fallback.onerror = () => !cancelled && setImgStatus("error");
+          fallback.src = imageUrl;
+        });
+    } else {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => onReady(img);
+      img.onerror = () => !cancelled && setImgStatus("error");
+      img.src = imageUrl;
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [imageUrl, imageWidth, imageHeight, clampPan, scheduleDraw]);
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -324,14 +368,15 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       const prevFit = v.fitScale;
       v.width = rect.width;
       v.height = rect.height;
-      if (imageWidth > 0 && imageHeight > 0) {
+      const { imageWidth: iw, imageHeight: ih } = stateRef.current;
+      if (iw > 0 && ih > 0) {
         v.fitScale = Math.min(
-          Math.max(0.05, (v.width - 32) / imageWidth),
-          Math.max(0.05, (v.height - 32) / imageHeight)
+          Math.max(0.05, (v.width - 32) / iw),
+          Math.max(0.05, (v.height - 32) / ih)
         );
         if (Math.abs(v.zoom - 1.0) < 0.01 && prevFit !== v.fitScale) {
-          v.panX = (v.width - imageWidth * v.fitScale) / 2;
-          v.panY = (v.height - imageHeight * v.fitScale) / 2;
+          v.panX = (v.width - iw * v.fitScale) / 2;
+          v.panY = (v.height - ih * v.fitScale) / 2;
         }
         clampPan();
       }
@@ -341,9 +386,8 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [imageWidth, imageHeight, clampPan, scheduleDraw]);
+  }, [clampPan, scheduleDraw]);
 
-  // Expose zoom command to toolbar
   useEffect(() => {
     if (!zoomCommandRef) return;
     zoomCommandRef.current = (target: number | "fit") => {
@@ -359,10 +403,10 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       v.panX = cx - imgCx * newScale;
       v.panY = cy - imgCy * newScale;
       clampPan();
-      updateZoomLabel();
+      stateRef.current.onZoomLabelChange?.(`${Math.round(v.zoom * 100)}%`);
       scheduleDraw();
     };
-  }, [zoomCommandRef, clampPan, updateZoomLabel, scheduleDraw]);
+  }, [zoomCommandRef, clampPan, scheduleDraw]);
 
   const screenToImage = (clientX: number, clientY: number): [number, number] => {
     const rect = canvasRef.current!.getBoundingClientRect();
@@ -397,7 +441,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!imgLoaded) return;
+    if (imgStatus !== "ready") return;
     canvasRef.current?.focus();
     const v = viewRef.current;
     const hit = e.button === 0 ? findHitVertex(e.clientX, e.clientY) : -1;
@@ -426,7 +470,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!imgLoaded) return;
+    if (imgStatus !== "ready") return;
     const [ix, iy] = screenToImage(e.clientX, e.clientY);
     hoverRef.current = { active: true, imgX: ix, imgY: iy };
 
@@ -452,7 +496,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const d = dragRef.current;
-    if (d.mode === "pan" && !d.moved && e.button === 0 && imgLoaded) {
+    if (d.mode === "pan" && !d.moved && e.button === 0 && imgStatus === "ready") {
       const [ix, iy] = screenToImage(e.clientX, e.clientY);
       if (points.length < 4) {
         const next = [...points, [ix, iy] as [number, number]];
@@ -468,7 +512,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    if (!imgLoaded) return;
+    if (imgStatus !== "ready") return;
     const rect = canvasRef.current!.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -483,7 +527,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     v.panX = sx - imgX * newScale;
     v.panY = sy - imgY * newScale;
     clampPan();
-    updateZoomLabel();
+    stateRef.current.onZoomLabelChange?.(`${Math.round(v.zoom * 100)}%`);
     scheduleDraw();
   };
 
@@ -510,7 +554,10 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
   };
 
   return (
-    <div ref={containerRef} className="w-full h-full relative bg-mat overflow-hidden rounded-lg border border-hairline">
+    <div
+      ref={containerRef}
+      className="w-full h-full relative bg-[#16181D] overflow-hidden rounded-2xl border border-white/60 shadow-inner"
+    >
       <canvas
         ref={canvasRef}
         tabIndex={0}

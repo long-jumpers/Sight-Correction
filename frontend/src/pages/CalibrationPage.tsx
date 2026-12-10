@@ -1,37 +1,44 @@
-import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Download, Plug, Unplug } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Copy, Film, FolderOpen, Play, Settings2, Square, Trash2, Upload } from "lucide-react";
 import {
   CalibrationForm,
   CalibrationResult,
   ColabForm,
-  ColabStatus,
-  subscribeCalibrationEvents,
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
-import { PathDropField } from "../components/PathDropField";
-import { PropertyRow } from "../components/PropertyRow";
+
+export interface LogEntry {
+  id: number;
+  time: string;
+  text: string;
+  tone: "normal" | "error" | "success" | "divider";
+}
 
 interface CalibrationPageProps {
   calibration: CalibrationForm;
   colab: ColabForm;
-  colabRuntimes: string[];
   calibrationImport: string;
   dictionaries: string[];
-  advancedOpen: boolean;
+  busy: boolean;
+  progressPct: number;
+  progressDetail: string;
+  logs: LogEntry[];
+  hasCalibration: boolean;
   onChangeCalibration: (patch: Partial<CalibrationForm>) => void;
   onChangeColab: (patch: Partial<ColabForm>) => void;
   onChangeImport: (path: string) => void;
-  onToggleAdvanced: (open: boolean) => void;
+  onOpenColabSettings: () => void;
+  onStartCalibration: () => Promise<void>;
+  onCancelCalibration: () => Promise<void>;
+  onClearLogs: () => void;
   onCalibrationReady: (
     result: CalibrationResult,
     suggestedHomographyOutput?: string,
     autoAdvance?: boolean
   ) => void;
   onNotify: (msg: string, tone?: "info" | "success" | "warning" | "danger", title?: string) => void;
-  onBack: () => void;
   onNext: () => void;
-  hasCalibration: boolean;
 }
 
 const VIDEO_EXTS = [".mp4", ".avi", ".mov", ".mkv", ".m4v"];
@@ -40,80 +47,54 @@ const CAL_EXTS = [".npz", ".npy"];
 export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   calibration,
   colab,
-  colabRuntimes,
   calibrationImport,
   dictionaries,
-  advancedOpen,
+  busy,
+  progressPct,
+  progressDetail,
+  logs,
+  hasCalibration,
   onChangeCalibration,
   onChangeColab,
   onChangeImport,
-  onToggleAdvanced,
+  onOpenColabSettings,
+  onStartCalibration,
+  onCancelCalibration,
+  onClearLogs,
   onCalibrationReady,
   onNotify,
-  onBack,
   onNext,
-  hasCalibration,
 }) => {
-  const [busy, setBusy] = useState(false);
-  const [progressPct, setProgressPct] = useState(0);
-  const [indeterminate, setIndeterminate] = useState(false);
-  const [progressDetail, setProgressDetail] = useState("処理開始を待っています");
-  const [logsOpen, setLogsOpen] = useState(false);
-  const [logs, setLogs] = useState<string[]>([]);
-  const [colabStatus, setColabStatus] = useState<ColabStatus | null>(null);
-  const [colabBusy, setColabBusy] = useState(false);
-  const [notebookHealth, setNotebookHealth] = useState<ColabStatus["last_health"] | null>(null);
+  const [videoDrag, setVideoDrag] = useState(false);
+  const [importDrag, setImportDrag] = useState(false);
+  const [arucoSample, setArucoSample] = useState<{ dataUrl: string; grid: string; count: string } | null>(null);
+  const lastColabSubModeRef = useRef<"colab_ssh" | "colab_notebook">(
+    colab.mode === "colab_notebook" ? "colab_notebook" : "colab_ssh"
+  );
+  const logEndRef = useRef<HTMLDivElement | null>(null);
+
+  if (colab.mode === "colab_ssh" || colab.mode === "colab_notebook") {
+    lastColabSubModeRef.current = colab.mode;
+  }
 
   useEffect(() => {
-    if (colab.mode !== "colab_ssh") return;
+    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [logs.length]);
+
+  useEffect(() => {
+    let active = true;
     waitForApi()
-      .then((api) => api.colab_get_status())
+      .then((api) => api.get_aruco_sample(calibration.dictionary))
       .then((res) => {
-        if (res.ok) setColabStatus(res as ColabStatus);
+        if (active && res.ok && res.data_url) {
+          setArucoSample({ dataUrl: res.data_url, grid: res.grid || "", count: res.count || "" });
+        }
       })
       .catch(() => {});
-  }, [colab.mode]);
-
-  useEffect(() => {
-    return subscribeCalibrationEvents((ev) => {
-      if (ev.type === "progress" && ev.progress) {
-        const overall = ev.progress.overall;
-        setIndeterminate(Boolean(ev.progress.indeterminate) || overall == null);
-        if (typeof overall === "number") {
-          setProgressPct(Math.max(0, Math.min(100, overall)));
-        }
-        if (ev.progress.detail) {
-          setProgressDetail(ev.progress.detail);
-        }
-      } else if (ev.type === "log" && ev.line) {
-        setLogs((prev) => [...prev.slice(-200), ev.line!]);
-      } else if (ev.type === "cancelled") {
-        setBusy(false);
-        setIndeterminate(false);
-        setProgressPct(0);
-        setProgressDetail("解析が中断されました。");
-        onNotify("キャリブレーション解析を中断しました", "info");
-      } else if (ev.type === "error") {
-        setBusy(false);
-        setIndeterminate(false);
-        setProgressDetail(ev.error || "解析に失敗しました");
-        onNotify(ev.error || "解析に失敗しました", "danger", "解析エラー");
-      } else if (ev.type === "done" && ev.calibration) {
-        setBusy(false);
-        setIndeterminate(false);
-        setProgressPct(100);
-        setProgressDetail("キャリブレーションが完了しました");
-        onCalibrationReady(ev.calibration, ev.suggested_homography_output, true);
-        onNotify(
-          ev.calibration.rmse != null
-            ? `再投影誤差 RMSE = ${ev.calibration.rmse.toFixed(4)} px`
-            : "キャリブレーション結果を保存しました",
-          "success",
-          "キャリブレーション完了"
-        );
-      }
-    });
-  }, [onCalibrationReady, onNotify]);
+    return () => {
+      active = false;
+    };
+  }, [calibration.dictionary]);
 
   useEffect(() => {
     return subscribeFileDrops((paths) => {
@@ -149,96 +130,6 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
     if (res.ok && !res.cancelled && res.path) onChangeImport(res.path);
   };
 
-  const handleStart = async () => {
-    setLogs([]);
-    setProgressPct(0);
-    setIndeterminate(true);
-    setProgressDetail(
-      colab.mode === "local" ? "ワーカーを起動しています..." : "Colab へ接続・送信しています..."
-    );
-    setBusy(true);
-    const api = await waitForApi();
-    const res = await api.start_calibration({
-      ...calibration,
-      exec_mode: colab.mode,
-      colab_runtime: colab.runtime,
-      colab_high_mem: colab.high_mem,
-      colab_url: colab.notebook_url,
-      colab_token: colab.notebook_token,
-    });
-    if (!res.ok) {
-      setBusy(false);
-      setIndeterminate(false);
-      setProgressDetail("入力内容を確認してください");
-      onNotify(res.error || "開始できませんでした。", "warning");
-    }
-  };
-
-  const handleStartSsh = async () => {
-    setColabBusy(true);
-    try {
-      const api = await waitForApi();
-      const res = await api.colab_start_ssh(colab.runtime, colab.high_mem);
-      setColabStatus(res as ColabStatus);
-      if (!res.ok) {
-        onNotify(res.error || "Colab SSH 接続に失敗しました。", "danger");
-        return;
-      }
-      onNotify(`Colab (${colab.runtime}) に接続しました`, "success");
-    } finally {
-      setColabBusy(false);
-    }
-  };
-
-  const handleStopSsh = async () => {
-    setColabBusy(true);
-    try {
-      const api = await waitForApi();
-      const res = await api.colab_stop_ssh();
-      setColabStatus(res as ColabStatus);
-      onNotify("Colab SSH 接続を切断しました", "info");
-    } finally {
-      setColabBusy(false);
-    }
-  };
-
-  const handleTestNotebook = async () => {
-    setColabBusy(true);
-    try {
-      const api = await waitForApi();
-      const res = await api.colab_test_connection(colab.notebook_url, colab.notebook_token);
-      if (!res.ok || !res.health) {
-        setNotebookHealth(null);
-        onNotify(res.error || "接続テストに失敗しました。", "danger");
-        return;
-      }
-      setNotebookHealth(res.health);
-      onNotify(
-        `接続成功: ${res.health.gpu || "CPU"} (${res.health.cpu_count || "-"} CPU, ${res.health.latency_ms} ms)`,
-        "success"
-      );
-    } finally {
-      setColabBusy(false);
-    }
-  };
-
-  const handleExportNotebook = async () => {
-    const api = await waitForApi();
-    const res = await api.colab_export_notebook("");
-    if (!res.ok) {
-      onNotify(res.error || "ノートブックを保存できませんでした。", "warning");
-      return;
-    }
-    if (!res.cancelled && res.path) {
-      onNotify(`ノートブックを保存しました: ${res.path}`, "success");
-    }
-  };
-
-  const handleCancel = async () => {
-    const api = await waitForApi();
-    await api.cancel_calibration();
-  };
-
   const handleImport = async () => {
     const api = await waitForApi();
     const res = await api.import_calibration(calibrationImport);
@@ -250,418 +141,484 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
     onNotify("既存のキャリブレーションデータを読み込みました", "success");
   };
 
+  const handleCopyLogs = async () => {
+    const text = logs.map((l) => (l.time ? `[${l.time}] ${l.text}` : l.text)).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify("ログをクリップボードにコピーしました", "info");
+    } catch {
+      onNotify("コピーに失敗しました", "warning");
+    }
+  };
+
+  const clampNum = (val: string, min: number, max: number, isFloat = false) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return min;
+    const clamped = Math.max(min, Math.min(max, n));
+    return isFloat ? clamped : Math.round(clamped);
+  };
+
+  const isColab = colab.mode !== "local";
+
   return (
-    <div className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 overflow-y-auto px-10 py-8">
-        <div className="max-w-[820px]">
-          <h1 className="text-[22px] font-semibold tracking-tight text-ink-primary">
-            カメラキャリブレーションを実行する
-          </h1>
-          <p className="text-[14px] text-ink-secondary leading-relaxed mt-1.5 max-w-[68ch]">
-            ChArUco ボードを撮影した動画から内部パラメータと歪み係数を算出します。既存の{" "}
-            <code className="font-mono text-[12px] bg-rail px-1.5 py-0.5 rounded">calibration.npz</code>{" "}
-            を読み込むこともできます。
-          </p>
+    <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[2fr_3fr] gap-4">
+      {/* Left Column (2): Video Drop + Persistent Log */}
+      <div className="min-h-0 flex flex-col gap-4">
+        {/* Video Drop & Path */}
+        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-3">
+          <button
+            type="button"
+            onClick={() => void handlePickVideo()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setVideoDrag(true);
+            }}
+            onDragLeave={() => setVideoDrag(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setVideoDrag(false);
+              const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
+              if (f?.path) onChangeCalibration({ video: f.path });
+            }}
+            className={[
+              "flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-2.5 px-4 text-center transition-all duration-150 cursor-pointer",
+              videoDrag
+                ? "border-blue-500 bg-blue-500/10"
+                : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
+            ].join(" ")}
+          >
+            <div className="w-11 h-11 rounded-2xl bg-blue-500/15 text-blue-600 flex items-center justify-center">
+              <Film className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-[14px] font-semibold text-slate-800">
+                動画ドラッグ＆ドロップ 及び クリックで選択
+              </div>
+              <div className="text-[12px] text-slate-500 mt-0.5">MP4 / AVI / MOV / MKV</div>
+            </div>
+          </button>
 
-          <div className="mt-6 inline-flex rounded-md border border-hairline bg-rail p-1 gap-1">
-            {(
-              [
-                ["local", "ローカル（並列）"],
-                ["colab_ssh", "Colab SSH直結"],
-                ["colab_notebook", "Colab ノートブック"],
-              ] as const
-            ).map(([mode, label]) => (
+          <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
+            <input
+              type="text"
+              value={calibration.video}
+              onChange={(e) => onChangeCalibration({ video: e.target.value })}
+              placeholder="選択された動画パス"
+              title={calibration.video}
+              className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none truncate"
+            />
+          </div>
+        </div>
+
+        {/* Persistent Execution Log */}
+        <div className="glass-panel rounded-2xl p-4 h-[44%] min-h-[190px] flex flex-col">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/60">
+            <div className="flex items-center gap-2">
+              <span className="text-[13px] font-bold text-slate-800">ログ</span>
+              <span className="text-[11px] font-mono text-slate-500 tabular-nums">({logs.length})</span>
+            </div>
+            <div className="flex items-center gap-1.5">
               <button
-                key={mode}
                 type="button"
-                disabled={busy}
-                onClick={() => onChangeColab({ mode })}
-                className={[
-                  "px-3 py-1.5 rounded text-[12px] font-medium transition-colors duration-100",
-                  colab.mode === mode
-                    ? "bg-paper text-ink-primary border border-hairline"
-                    : "text-ink-secondary hover:text-ink-primary",
-                ].join(" ")}
+                disabled={logs.length === 0}
+                onClick={() => void handleCopyLogs()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/55 hover:bg-white/85 text-[11px] font-medium text-slate-700 disabled:opacity-40"
               >
-                {label}
+                <Copy className="w-3 h-3" />
+                コピー
               </button>
-            ))}
+              <button
+                type="button"
+                disabled={logs.length === 0}
+                onClick={onClearLogs}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/55 hover:bg-rose-50 text-[11px] font-medium text-slate-700 hover:text-rose-700 disabled:opacity-40"
+              >
+                <Trash2 className="w-3 h-3" />
+                クリア
+              </button>
+            </div>
           </div>
 
-          {colab.mode === "colab_ssh" && (
-            <div className="mt-4 rounded-lg border border-hairline bg-rail p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <label className="text-[12px] text-ink-secondary flex items-center gap-2">
-                    ランタイム
-                    <select
-                      value={colab.runtime}
-                      disabled={busy || colabBusy}
-                      onChange={(e) => onChangeColab({ runtime: e.target.value })}
-                      className="rounded border border-hairline bg-paper px-2 py-1 text-[12px] font-mono text-ink-primary"
-                    >
-                      {colabRuntimes.map((rt) => (
-                        <option key={rt} value={rt}>
-                          {rt}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 text-[12px] text-ink-secondary cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={colab.high_mem}
-                      disabled={busy || colabBusy || colab.runtime === "L4"}
-                      onChange={(e) => onChangeColab({ high_mem: e.target.checked })}
-                      className="accent-optic"
-                    />
-                    High-RAM
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {colabStatus?.connected ? (
-                    <button
-                      type="button"
-                      disabled={busy || colabBusy}
-                      onClick={() => void handleStopSsh()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-hairline-strong bg-paper hover:bg-[#EFEFEA] text-[12px] font-medium text-ink-primary"
-                    >
-                      <Unplug className="w-3.5 h-3.5" />
-                      切断
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy || colabBusy}
-                      onClick={() => void handleStartSsh()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-hairline-strong bg-paper hover:bg-[#EFEFEA] text-[12px] font-medium text-ink-primary"
-                    >
-                      <Plug className="w-3.5 h-3.5" />
-                      {colabBusy ? "接続中..." : "SSH接続を開始"}
-                    </button>
-                  )}
-                </div>
+          <div className="flex-1 min-h-0 overflow-y-auto mt-2 space-y-1 pr-1 font-mono text-[11px] leading-relaxed">
+            {logs.length === 0 ? (
+              <div className="text-slate-400 py-4 text-center font-sans text-[12px]">
+                解析を実行するとここにログが蓄積されます（自動削除されません）
               </div>
-
-              <div className="text-[12px] text-ink-secondary flex flex-wrap items-center gap-x-4 gap-y-1">
-                <span>
-                  状態:{" "}
-                  <strong className={colabStatus?.connected ? "text-[#15803D]" : "text-ink-primary"}>
-                    {colabStatus?.connected ? "接続済み" : "未接続"}
-                  </strong>
-                </span>
-                {colabStatus?.last_health && (
-                  <span className="font-mono">
-                    {colabStatus.last_health.gpu || "CPU"} ({colabStatus.last_health.cpu_count || "-"} CPU,{" "}
-                    {colabStatus.last_health.latency_ms} ms)
-                  </span>
-                )}
-                {colabStatus?.prereqs && !colabStatus.prereqs.has_colab_cli && (
-                  <span className="text-[#A15C07]">
-                    colab CLI が未検出です（手動接続は「Colab ノートブック」を使用できます）
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-
-          {colab.mode === "colab_notebook" && (
-            <div className="mt-4 rounded-lg border border-hairline bg-rail p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="text-[12px] text-ink-secondary">
-                  Colab でノートブックを実行し、セル 3 に表示された URL と API トークンを入力してください。
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleExportNotebook()}
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-hairline-strong bg-paper hover:bg-[#EFEFEA] text-[12px] font-medium text-ink-primary"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  ノートブック (.ipynb) を保存
-                </button>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  value={colab.notebook_url}
-                  onChange={(e) => onChangeColab({ notebook_url: e.target.value })}
-                  placeholder="https://xxxx.trycloudflare.com"
-                  className="rounded border border-hairline bg-paper px-2.5 py-1.5 text-[12px] font-mono focus:outline-none focus:border-optic"
-                />
-                <div className="flex gap-2">
-                  <input
-                    type="password"
-                    value={colab.notebook_token}
-                    onChange={(e) => onChangeColab({ notebook_token: e.target.value })}
-                    placeholder="API トークン"
-                    className="flex-1 min-w-0 rounded border border-hairline bg-paper px-2.5 py-1.5 text-[12px] font-mono focus:outline-none focus:border-optic"
-                  />
-                  <button
-                    type="button"
-                    disabled={colabBusy || !colab.notebook_url.trim() || !colab.notebook_token.trim()}
-                    onClick={() => void handleTestNotebook()}
-                    className="shrink-0 px-3 py-1.5 rounded border border-hairline-strong bg-paper hover:bg-[#EFEFEA] text-[12px] font-medium disabled:opacity-45"
+            ) : (
+              logs.map((entry) =>
+                entry.tone === "divider" ? (
+                  <div
+                    key={entry.id}
+                    className="text-[11px] text-indigo-700 font-semibold border-t border-indigo-200/70 pt-1.5 mt-1.5"
                   >
-                    {colabBusy ? "確認中..." : "接続テスト"}
-                  </button>
-                </div>
-              </div>
-              {notebookHealth && (
-                <div className="text-[12px] font-mono text-[#15803D]">
-                  接続 OK: {notebookHealth.gpu || "CPU"} ({notebookHealth.cpu_count || "-"} CPU,{" "}
-                  {notebookHealth.latency_ms} ms)
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="mt-7 border-t border-hairline">
-            <PropertyRow label="入力動画" hint="MP4 / AVI / MOV に対応">
-              <PathDropField
-                value={calibration.video}
-                onChange={(v) => onChangeCalibration({ video: v })}
-                onBrowse={handlePickVideo}
-                dropExtensions={VIDEO_EXTS}
-                placeholder="動画ファイルをドラッグ＆ドロップ、または参照"
-              />
-            </PropertyRow>
-
-            <PropertyRow label="出力フォルダ" hint="calibration.npz / .txt を保存">
-              <PathDropField
-                value={calibration.output}
-                onChange={(v) => onChangeCalibration({ output: v })}
-                onBrowse={handlePickOutput}
-                acceptDrop={false}
-                placeholder="保存先フォルダ"
-              />
-            </PropertyRow>
-          </div>
-
-          <div className="mt-4">
-            <button
-              type="button"
-              onClick={() => onToggleAdvanced(!advancedOpen)}
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-secondary hover:text-ink-primary py-1"
-            >
-              {advancedOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-              詳細設定を表示（ボード仕様・フレーム抽出・精度）
-            </button>
-
-            {advancedOpen && (
-              <div className="mt-2 pl-4 border-l-2 border-hairline grid grid-cols-2 gap-x-8 gap-y-3 py-2">
-                <label className="text-[12px] text-ink-secondary">
-                  横マス / 縦マス
-                  <div className="flex gap-2 mt-1">
-                    <input
-                      type="text"
-                      value={calibration.squares_x}
-                      onChange={(e) => onChangeCalibration({ squares_x: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
-                    <input
-                      type="text"
-                      value={calibration.squares_y}
-                      onChange={(e) => onChangeCalibration({ squares_y: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
+                    {entry.text}
                   </div>
-                </label>
-
-                <label className="text-[12px] text-ink-secondary">
-                  マス長 / マーカー長 (mm)
-                  <div className="flex gap-2 mt-1">
-                    <input
-                      type="text"
-                      value={calibration.square_length}
-                      onChange={(e) => onChangeCalibration({ square_length: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
-                    <input
-                      type="text"
-                      value={calibration.marker_length}
-                      onChange={(e) => onChangeCalibration({ marker_length: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
-                  </div>
-                </label>
-
-                <label className="text-[12px] text-ink-secondary">
-                  ArUco 辞書
-                  <select
-                    value={calibration.dictionary}
-                    onChange={(e) => onChangeCalibration({ dictionary: e.target.value })}
-                    className="mt-1 block w-full rounded border border-hairline bg-paper px-2 py-1 font-mono text-[13px]"
+                ) : (
+                  <div
+                    key={entry.id}
+                    className={[
+                      "break-words whitespace-pre-wrap rounded px-1.5 py-0.5",
+                      entry.tone === "error"
+                        ? "bg-rose-500/15 text-rose-800 font-semibold"
+                        : entry.tone === "success"
+                        ? "bg-emerald-500/15 text-emerald-800"
+                        : "text-slate-700",
+                    ].join(" ")}
                   >
-                    {dictionaries.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="text-[12px] text-ink-secondary">
-                  採用フレーム上限 (top_n) / 間引き (stride)
-                  <div className="flex gap-2 mt-1">
-                    <input
-                      type="text"
-                      value={calibration.top_n}
-                      onChange={(e) => onChangeCalibration({ top_n: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
-                    <input
-                      type="text"
-                      value={calibration.stride}
-                      onChange={(e) => onChangeCalibration({ stride: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
+                    <span className="text-slate-400 mr-1.5">[{entry.time}]</span>
+                    {entry.text}
                   </div>
-                </label>
-
-                <label className="text-[12px] text-ink-secondary">
-                  ブレ閾値 / 最小コーナー数
-                  <div className="flex gap-2 mt-1">
-                    <input
-                      type="text"
-                      value={calibration.blur_threshold}
-                      onChange={(e) => onChangeCalibration({ blur_threshold: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
-                    <input
-                      type="text"
-                      value={calibration.min_corners}
-                      onChange={(e) => onChangeCalibration({ min_corners: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
-                  </div>
-                </label>
-
-                <label className="text-[12px] text-ink-secondary">
-                  最大フレーム (0=全編) / 低カバレッジ閾値
-                  <div className="flex gap-2 mt-1">
-                    <input
-                      type="text"
-                      value={calibration.max_frames}
-                      onChange={(e) => onChangeCalibration({ max_frames: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
-                    <input
-                      type="text"
-                      value={calibration.low_coverage}
-                      onChange={(e) => onChangeCalibration({ low_coverage: e.target.value })}
-                      className="w-20 rounded border border-hairline px-2 py-1 font-mono text-[13px]"
-                    />
-                  </div>
-                </label>
-              </div>
+                )
+              )
             )}
-          </div>
-
-          <div className="mt-6 rounded-lg border border-hairline bg-rail p-4">
-            <div className="flex items-center justify-between text-[13px]">
-              <span className="font-medium text-ink-primary">{progressDetail}</span>
-              <span className="font-mono tabular-nums text-ink-secondary">
-                {indeterminate && busy ? "計算中..." : `${Math.round(progressPct)}%`}
-              </span>
-            </div>
-            <div className="mt-2.5 h-2 w-full rounded-full bg-[#E5E4DF] overflow-hidden">
-              <div
-                className={[
-                  "h-full bg-optic transition-all duration-150",
-                  indeterminate && busy ? "animate-pulse w-full opacity-70" : "",
-                ].join(" ")}
-                style={indeterminate && busy ? undefined : { width: `${progressPct}%` }}
-              />
-            </div>
-
-            <div className="mt-3">
-              <button
-                type="button"
-                onClick={() => setLogsOpen(!logsOpen)}
-                className="inline-flex items-center gap-1 text-[12px] text-ink-secondary hover:text-ink-primary"
-              >
-                {logsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                実行ログ ({logs.length})
-              </button>
-              {logsOpen && (
-                <pre className="mt-2 max-h-40 overflow-y-auto rounded border border-hairline bg-paper p-2.5 text-[11px] font-mono text-ink-secondary whitespace-pre-wrap">
-                  {logs.length > 0 ? logs.join("\n") : "ログはまだありません"}
-                </pre>
-              )}
-            </div>
-          </div>
-
-          <div className="mt-8 pt-6 border-t border-hairline">
-            <h2 className="text-[15px] font-semibold text-ink-primary">既存データから読み込む</h2>
-            <p className="text-[13px] text-ink-secondary mt-1">
-              すでに算出済みの <code className="font-mono text-[12px]">calibration.npz</code> または{" "}
-              <code className="font-mono text-[12px]">.npy</code> を直接読み込んで次へ進めます。
-            </p>
-            <div className="mt-3 flex items-center gap-2.5">
-              <div className="flex-1 min-w-0">
-                <PathDropField
-                  value={calibrationImport}
-                  onChange={onChangeImport}
-                  onBrowse={handlePickImport}
-                  dropExtensions={CAL_EXTS}
-                  placeholder="calibration.npz / .npy を選択"
-                />
-              </div>
-              <button
-                type="button"
-                disabled={busy || !calibrationImport.trim()}
-                onClick={() => void handleImport()}
-                className="shrink-0 px-3.5 py-1.5 rounded-md border border-hairline-strong bg-rail hover:bg-[#ECEBE6] text-[13px] font-medium text-ink-primary disabled:opacity-45"
-              >
-                読み込む
-              </button>
-            </div>
+            <div ref={logEndRef} />
           </div>
         </div>
       </div>
 
-      <footer className="h-[68px] shrink-0 border-t border-hairline px-10 flex items-center justify-between bg-paper">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onBack}
-          className="px-3.5 py-2 rounded-md text-[13px] text-ink-secondary hover:bg-rail disabled:opacity-45"
-        >
-          ボード作成へ戻る
-        </button>
+      {/* Right Column (3): Output Folder + Detailed Settings (Sliders & ArUco Sample) + Run & Existing */}
+      <div className="min-h-0 flex flex-col gap-3.5">
+        {/* Output Folder */}
+        <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-3">
+          <span className="text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
+          <input
+            type="text"
+            value={calibration.output}
+            onChange={(e) => onChangeCalibration({ output: e.target.value })}
+            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+          />
+          <button
+            type="button"
+            onClick={() => void handlePickOutput()}
+            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+            参照
+          </button>
+        </div>
 
-        <div className="flex items-center gap-2.5">
-          {busy ? (
-            <button
-              type="button"
-              onClick={() => void handleCancel()}
-              className="px-4 py-2 rounded-md border border-[#F4B4B4] bg-[#FDEEEE] hover:bg-[#FADADA] text-[#B91C1C] text-[13px] font-medium"
-            >
-              解析を中断
-            </button>
-          ) : (
-            <>
-              {hasCalibration && (
+        {/* Detailed Settings */}
+        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto space-y-3.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[14px] font-bold text-slate-900">詳細設定</h2>
+            <span className="text-[11px] text-slate-500">ArUco 辞書・ボード仕様・解析変域</span>
+          </div>
+
+          {/* ArUco Dictionary + Real Sample + Board dimensions */}
+          <div className="rounded-xl glass-subtle p-3 flex flex-wrap items-center gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-14 h-14 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden shadow-sm">
+                {arucoSample ? (
+                  <img
+                    src={arucoSample.dataUrl}
+                    alt={`${calibration.dictionary} 見本`}
+                    className="w-12 h-12 object-contain"
+                    style={{ imageRendering: "pixelated" }}
+                  />
+                ) : (
+                  <span className="text-[10px] text-slate-400">見本</span>
+                )}
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-slate-600">ArUco 辞書</div>
+                <select
+                  value={calibration.dictionary}
+                  onChange={(e) => onChangeCalibration({ dictionary: e.target.value })}
+                  className="mt-1 rounded-lg bg-white/85 border border-white px-2.5 py-1 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                >
+                  {dictionaries.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+                {arucoSample && (
+                  <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                    ID=0 例（{arucoSample.grid} / {arucoSample.count}種）
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 min-w-[230px] grid grid-cols-4 gap-2">
+              <label className="text-[11px] font-medium text-slate-600">
+                横マス
+                <input
+                  type="text"
+                  value={calibration.squares_x}
+                  onChange={(e) => onChangeCalibration({ squares_x: e.target.value })}
+                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
+                />
+              </label>
+              <label className="text-[11px] font-medium text-slate-600">
+                縦マス
+                <input
+                  type="text"
+                  value={calibration.squares_y}
+                  onChange={(e) => onChangeCalibration({ squares_y: e.target.value })}
+                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
+                />
+              </label>
+              <label className="text-[11px] font-medium text-slate-600">
+                マス(mm)
+                <input
+                  type="text"
+                  value={calibration.square_length}
+                  onChange={(e) => onChangeCalibration({ square_length: e.target.value })}
+                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
+                />
+              </label>
+              <label className="text-[11px] font-medium text-slate-600">
+                ﾏｰｶｰ(mm)
+                <input
+                  type="text"
+                  value={calibration.marker_length}
+                  onChange={(e) => onChangeCalibration({ marker_length: e.target.value })}
+                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Sliders + Numeric Inputs */}
+          <div className="space-y-2.5">
+            {(
+              [
+                {
+                  key: "stride",
+                  label: "間引き (stride)",
+                  min: 1,
+                  max: 30,
+                  step: 1,
+                  isFloat: false,
+                },
+                {
+                  key: "top_n",
+                  label: "採用フレーム上限 (top_n)",
+                  min: 5,
+                  max: 100,
+                  step: 1,
+                  isFloat: false,
+                },
+                {
+                  key: "blur_threshold",
+                  label: "ブレ閾値 (blur_threshold)",
+                  min: 0,
+                  max: 150,
+                  step: 1,
+                  isFloat: false,
+                },
+                {
+                  key: "min_corners",
+                  label: "最小コーナー数 (min_corners)",
+                  min: 4,
+                  max: 50,
+                  step: 1,
+                  isFloat: false,
+                },
+                {
+                  key: "low_coverage",
+                  label: "低カバレッジ閾値 (low_coverage)",
+                  min: 0,
+                  max: 1,
+                  step: 0.05,
+                  isFloat: true,
+                },
+              ] as const
+            ).map((item) => {
+              const numVal = clampNum(calibration[item.key], item.min, item.max, item.isFloat);
+              return (
+                <div
+                  key={item.key}
+                  className="grid grid-cols-[190px_1fr_68px] items-center gap-3"
+                >
+                  <span className="text-[12px] font-medium text-slate-700 truncate">
+                    {item.label}
+                  </span>
+                  <input
+                    type="range"
+                    min={item.min}
+                    max={item.max}
+                    step={item.step}
+                    value={numVal}
+                    onChange={(e) => onChangeCalibration({ [item.key]: e.target.value })}
+                    className="glass-slider w-full"
+                  />
+                  <input
+                    type="text"
+                    value={calibration[item.key]}
+                    onChange={(e) => onChangeCalibration({ [item.key]: e.target.value })}
+                    className="rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums text-right text-slate-900"
+                  />
+                </div>
+              );
+            })}
+
+            <div className="grid grid-cols-[190px_1fr_68px] items-center gap-3 pt-1">
+              <span className="text-[12px] font-medium text-slate-700">
+                最大スキャンフレーム数（0=全編）
+              </span>
+              <div className="text-[11px] text-slate-500">上限を設けず全編スキャンする場合は 0</div>
+              <input
+                type="text"
+                value={calibration.max_frames}
+                onChange={(e) => onChangeCalibration({ max_frames: e.target.value })}
+                className="rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums text-right text-slate-900"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Split: Run Controls + Progress Bar | Existing Data */}
+        <div className="glass-panel rounded-2xl p-4 grid grid-cols-[7fr_3fr] gap-4 items-stretch">
+          {/* Left: Mode, Colab settings, Start/Cancel, Smooth Gradient Progress */}
+          <div className="flex flex-col justify-between gap-2.5 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-xl glass-subtle p-1 gap-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onChangeColab({ mode: "local" })}
+                  className={[
+                    "px-3 py-1 rounded-lg text-[12px] font-semibold transition-all duration-150",
+                    !isColab
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900",
+                  ].join(" ")}
+                >
+                  ローカル
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onChangeColab({ mode: lastColabSubModeRef.current })}
+                  className={[
+                    "px-3 py-1 rounded-lg text-[12px] font-semibold transition-all duration-150",
+                    isColab
+                      ? "bg-white text-blue-700 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900",
+                  ].join(" ")}
+                >
+                  Colab
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onOpenColabSettings}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-subtle hover:bg-white/80 text-[12px] font-semibold text-slate-700"
+              >
+                <Settings2 className="w-3.5 h-3.5 text-blue-600" />
+                Colab設定
+                <span className="text-[10px] font-mono text-slate-500">
+                  ({colab.mode === "colab_notebook" ? "NB" : colab.runtime})
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {busy ? (
+                <button
+                  type="button"
+                  onClick={() => void onCancelCalibration()}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[13px] font-semibold shadow-sm transition-colors duration-150"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  解析を中断
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void onStartCalibration()}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm transition-all duration-150"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  解析開始
+                </button>
+              )}
+
+              {!busy && hasCalibration && (
                 <button
                   type="button"
                   onClick={onNext}
-                  className="px-4 py-2 rounded-md border border-hairline-strong bg-paper hover:bg-rail text-[13px] font-medium text-ink-primary"
+                  className="shrink-0 px-3 py-2 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white"
                 >
-                  読み込み済みで次へ
+                  次へ
                 </button>
               )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-[11px] mb-1">
+                <span className="text-slate-700 font-medium truncate pr-2">{progressDetail}</span>
+                <span className="font-mono tabular-nums font-semibold text-slate-800 shrink-0">
+                  {Math.round(progressPct)}%
+                </span>
+              </div>
+              <div className="h-2.5 w-full rounded-full bg-slate-900/10 overflow-hidden p-[1px]">
+                <div
+                  className={[
+                    "h-full rounded-full transition-[width] duration-300 ease-out",
+                    busy ? "progress-gradient-running" : "progress-gradient-idle",
+                  ].join(" ")}
+                  style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Existing Calibration Data */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setImportDrag(true);
+            }}
+            onDragLeave={() => setImportDrag(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setImportDrag(false);
+              const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
+              if (f?.path) onChangeImport(f.path);
+            }}
+            className={[
+              "rounded-xl border p-2.5 flex flex-col justify-between gap-2 transition-colors duration-150",
+              importDrag
+                ? "border-blue-500 bg-blue-500/10"
+                : "border-white/70 bg-white/40",
+            ].join(" ")}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-bold text-slate-800">既存データ</span>
               <button
                 type="button"
-                onClick={() => void handleStart()}
-                className="px-5 py-2 rounded-md bg-optic hover:bg-optic-hover text-white text-[13px] font-medium"
+                onClick={() => void handlePickImport()}
+                className="text-[11px] font-semibold text-blue-700 hover:underline inline-flex items-center gap-1"
               >
-                解析を開始
+                <Upload className="w-3 h-3" />
+                参照
               </button>
-            </>
-          )}
+            </div>
+            <input
+              type="text"
+              value={calibrationImport}
+              onChange={(e) => onChangeImport(e.target.value)}
+              placeholder=".npz / .npy"
+              title={calibrationImport}
+              className="w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={busy || !calibrationImport.trim()}
+              onClick={() => void handleImport()}
+              className="w-full py-1.5 rounded-lg bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white disabled:opacity-45"
+            >
+              読込
+            </button>
+          </div>
         </div>
-      </footer>
+      </div>
     </div>
   );
 };

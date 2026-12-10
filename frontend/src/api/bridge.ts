@@ -131,6 +131,20 @@ type PyWebViewApi = {
     height_px?: number;
     preview_url?: string;
   }>;
+  get_aruco_sample: (dictionary_name: string) => Promise<{
+    ok: boolean;
+    error?: string;
+    data_url?: string;
+    grid?: string;
+    count?: string;
+  }>;
+  preview_reference_image: (image_path_str: string) => Promise<{
+    ok: boolean;
+    error?: string;
+    width?: number;
+    height?: number;
+    preview_url?: string;
+  }>;
   start_calibration: (values: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   cancel_calibration: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
   colab_get_status: () => Promise<{ ok: boolean; error?: string } & Partial<ColabStatus>>;

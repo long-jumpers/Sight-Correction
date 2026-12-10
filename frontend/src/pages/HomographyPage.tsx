@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderOpen, Image as ImageIcon } from "lucide-react";
 import {
   CalibrationResult,
   HomographyCompletion,
@@ -7,8 +7,6 @@ import {
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
-import { PathDropField } from "../components/PathDropField";
-import { PropertyRow } from "../components/PropertyRow";
 
 interface HomographyPageProps {
   calibration: CalibrationResult | null;
@@ -42,16 +40,41 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
 }) => {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [dragImage, setDragImage] = useState(false);
+  const [preview, setPreview] = useState<{ url: string; w: number; h: number } | null>(null);
   const [mismatch, setMismatch] = useState<{
     imageSize: [number, number];
     calibrationSize: [number, number];
   } | null>(null);
 
   useEffect(() => {
+    const raw = homography.image.trim();
+    if (!raw) {
+      setPreview(null);
+      return;
+    }
+    let cancelled = false;
+    waitForApi()
+      .then((api) => api.preview_reference_image(raw))
+      .then((res) => {
+        if (!cancelled && res.ok && res.preview_url) {
+          setPreview({ url: res.preview_url, w: res.width || 0, h: res.height || 0 });
+        } else if (!cancelled && !res.ok) {
+          setPreview(null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [homography.image]);
+
+  useEffect(() => {
     return subscribeFileDrops((paths) => {
       for (const p of paths) {
         const low = p.toLowerCase();
         if (IMAGE_EXTS.some((ext) => low.endsWith(ext))) {
+          setMismatch(null);
           onChangeHomography({ image: p });
           return;
         }
@@ -66,7 +89,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   const handlePickImage = async () => {
     const api = await waitForApi();
     const res = await api.pick_file("image", homography.image);
-    if (res.ok && !res.cancelled && res.path) onChangeHomography({ image: res.path });
+    if (res.ok && !res.cancelled && res.path) {
+      setMismatch(null);
+      onChangeHomography({ image: res.path });
+    }
   };
 
   const handlePickOutput = async () => {
@@ -139,216 +165,280 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   };
 
   const badgeStyles = {
-    success: "bg-[#EAF7EF] text-[#15803D] border-[#A7DDB8]",
-    info: "bg-optic-soft text-optic-text border-[#BFD3FB]",
-    warning: "bg-[#FFF6E5] text-[#A15C07] border-[#F5CF8A]",
-    danger: "bg-[#FDEEEE] text-[#B91C1C] border-[#F4B4B4]",
+    success: "bg-emerald-500/15 text-emerald-800 border-emerald-500/30",
+    info: "bg-blue-500/15 text-blue-800 border-blue-500/30",
+    warning: "bg-amber-500/15 text-amber-800 border-amber-500/30",
+    danger: "bg-rose-500/15 text-rose-800 border-rose-500/30",
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 overflow-y-auto px-10 py-8">
-        <div className="max-w-[820px]">
-          <h1 className="text-[22px] font-semibold tracking-tight text-ink-primary">
-            ホモグラフィ変換の設定を行う
-          </h1>
-          <p className="text-[14px] text-ink-secondary leading-relaxed mt-1.5 max-w-[68ch]">
-            歪み補正する基準画像と、平面上に対応する実寸サイズ（メートル）を指定します。
-          </p>
+    <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[2fr_3fr] gap-4">
+      {/* Left Column (2): Reference Image Drop + Thumbnail Preview */}
+      <div className="glass-panel rounded-2xl p-4 flex flex-col gap-3 min-h-0">
+        <div className="flex items-center justify-between">
+          <h2 className="text-[14px] font-bold text-slate-900">基準画像</h2>
+          {preview && (
+            <span className="text-[11px] font-mono text-slate-600 tabular-nums">
+              {preview.w} × {preview.h} px
+            </span>
+          )}
+        </div>
 
-          {calibration && (
-            <div className="mt-6 rounded-lg border border-hairline bg-rail p-4">
-              <div className="flex items-center justify-between gap-4">
-                <div className="text-[13px] font-semibold text-ink-primary">適用中のキャリブレーション</div>
-                {calibration.rmse !== null && (
-                  <span
-                    className={`text-[12px] font-medium px-2.5 py-0.5 rounded-full border ${
-                      badgeStyles[calibration.rmse_quality_tone] || badgeStyles.info
-                    }`}
-                  >
-                    {calibration.rmse_quality_label}（RMSE {calibration.rmse.toFixed(4)} px）
-                  </span>
-                )}
+        <button
+          type="button"
+          onClick={() => void handlePickImage()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragImage(true);
+          }}
+          onDragLeave={() => setDragImage(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragImage(false);
+            const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
+            if (f?.path) {
+              setMismatch(null);
+              onChangeHomography({ image: f.path });
+            }
+          }}
+          className={[
+            "flex-1 min-h-[220px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-3 overflow-hidden transition-all duration-150 cursor-pointer",
+            dragImage
+              ? "border-blue-500 bg-blue-500/10"
+              : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
+          ].join(" ")}
+        >
+          {preview ? (
+            <img
+              src={preview.url}
+              alt="基準画像プレビュー"
+              className="max-h-full max-w-full object-contain rounded-lg shadow-sm"
+            />
+          ) : (
+            <div className="text-center space-y-2">
+              <div className="w-11 h-11 rounded-2xl bg-blue-500/15 text-blue-600 flex items-center justify-center mx-auto">
+                <ImageIcon className="w-5 h-5" />
               </div>
-
-              <div className="mt-3 grid grid-cols-3 gap-4 text-[13px]">
-                <div>
-                  <div className="text-[11px] text-ink-muted">キャリブレーション解像度</div>
-                  <div className="font-mono tabular-nums font-medium mt-0.5">
-                    {calibration.width} × {calibration.height} px
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-ink-muted">焦点距離</div>
-                  <div className="font-mono tabular-nums font-medium mt-0.5">
-                    fx={calibration.fx.toFixed(1)}, fy={calibration.fy.toFixed(1)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-ink-muted">主点</div>
-                  <div className="font-mono tabular-nums font-medium mt-0.5">
-                    cx={calibration.cx.toFixed(1)}, cy={calibration.cy.toFixed(1)}
-                  </div>
-                </div>
+              <div className="text-[14px] font-semibold text-slate-800">
+                画像ドラッグ＆ドロップ 及び クリックで選択
               </div>
-
-              <div className="mt-3">
-                <button
-                  type="button"
-                  onClick={() => setDetailsOpen(!detailsOpen)}
-                  className="inline-flex items-center gap-1 text-[12px] text-ink-secondary hover:text-ink-primary"
-                >
-                  {detailsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                  カメラ行列 K・歪み係数・読込元を表示
-                </button>
-                {detailsOpen && (
-                  <div className="mt-2 rounded border border-hairline bg-paper p-3 text-[12px] font-mono space-y-1.5 text-ink-secondary">
-                    <div>読込元: {calibration.source_path}</div>
-                    <div>
-                      歪み係数: [{calibration.distortion.map((v) => v.toFixed(6)).join(", ")}]
-                    </div>
-                  </div>
-                )}
-              </div>
+              <div className="text-[12px] text-slate-500">PNG / JPG / BMP / TIFF</div>
             </div>
           )}
+        </button>
 
-          {mismatch && (
-            <div className="mt-6 rounded-lg border border-[#F5CF8A] bg-[#FFFDF7] p-4">
-              <div className="text-[14px] font-semibold text-[#A15C07]">
-                基準画像とキャリブレーションの解像度が異なります
+        <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
+          <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
+          <input
+            type="text"
+            value={homography.image}
+            onChange={(e) => {
+              setMismatch(null);
+              onChangeHomography({ image: e.target.value });
+            }}
+            placeholder="基準画像のパス"
+            title={homography.image}
+            className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none truncate"
+          />
+        </div>
+      </div>
+
+      {/* Right Column (3): Calibration Info + Size & Output + Actions */}
+      <div className="min-h-0 flex flex-col gap-3.5">
+        {calibration && (
+          <div className="glass-panel rounded-2xl p-4">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[13px] font-bold text-slate-900">適用中のキャリブレーション</span>
+              {calibration.rmse !== null && (
+                <span
+                  className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
+                    badgeStyles[calibration.rmse_quality_tone] || badgeStyles.info
+                  }`}
+                >
+                  {calibration.rmse_quality_label}（RMSE {calibration.rmse.toFixed(4)} px）
+                </span>
+              )}
+            </div>
+
+            <div className="mt-2.5 grid grid-cols-3 gap-3 text-[12px]">
+              <div className="rounded-xl glass-subtle px-3 py-2">
+                <div className="text-[10px] text-slate-500">解像度</div>
+                <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+                  {calibration.width} × {calibration.height}
+                </div>
               </div>
-              <p className="text-[13px] text-ink-secondary mt-1">
-                基準画像 <span className="font-mono">{mismatch.imageSize[0]}×{mismatch.imageSize[1]}</span>{" "}
-                とキャリブレーション{" "}
-                <span className="font-mono">{mismatch.calibrationSize[0]}×{mismatch.calibrationSize[1]}</span>{" "}
-                のどちらに合わせるか選択してください。
-              </p>
-              <div className="mt-3 flex flex-wrap gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeResolutionChoice("calibration");
-                    void handleProceed("calibration");
-                  }}
-                  className={`px-3.5 py-1.5 rounded-md text-[13px] font-medium border ${
-                    resolutionChoice === "calibration"
-                      ? "border-optic bg-optic-soft text-optic-text"
-                      : "border-hairline-strong bg-paper text-ink-primary"
-                  }`}
-                >
-                  キャリブレーション解像度に合わせる
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeResolutionChoice("reference");
-                    void handleProceed("reference");
-                  }}
-                  className={`px-3.5 py-1.5 rounded-md text-[13px] font-medium border ${
-                    resolutionChoice === "reference"
-                      ? "border-optic bg-optic-soft text-optic-text"
-                      : "border-hairline-strong bg-paper text-ink-primary"
-                  }`}
-                >
-                  基準画像の解像度に合わせる
-                </button>
+              <div className="rounded-xl glass-subtle px-3 py-2">
+                <div className="text-[10px] text-slate-500">焦点距離</div>
+                <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+                  fx={calibration.fx.toFixed(1)}, fy={calibration.fy.toFixed(1)}
+                </div>
+              </div>
+              <div className="rounded-xl glass-subtle px-3 py-2">
+                <div className="text-[10px] text-slate-500">主点</div>
+                <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+                  cx={calibration.cx.toFixed(1)}, cy={calibration.cy.toFixed(1)}
+                </div>
               </div>
             </div>
-          )}
 
-          <div className="mt-7 border-t border-hairline">
-            <PropertyRow label="基準画像" hint="四隅を選択する静止画">
-              <PathDropField
-                value={homography.image}
-                onChange={(v) => {
-                  setMismatch(null);
-                  onChangeHomography({ image: v });
+            <button
+              type="button"
+              onClick={() => setDetailsOpen(!detailsOpen)}
+              className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+            >
+              {detailsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              詳細パラメータを表示
+            </button>
+            {detailsOpen && (
+              <div className="mt-2 rounded-xl glass-subtle p-2.5 text-[11px] font-mono text-slate-700 space-y-1">
+                <div className="truncate" title={calibration.source_path}>
+                  読込元: {calibration.source_path}
+                </div>
+                <div>歪み: [{calibration.distortion.map((v) => v.toFixed(5)).join(", ")}]</div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {mismatch && (
+          <div className="glass-panel rounded-2xl p-4 border border-amber-400/60 bg-amber-50/70">
+            <div className="text-[13px] font-bold text-amber-900">
+              基準画像とキャリブレーションの解像度が異なります
+            </div>
+            <p className="text-[12px] text-amber-800 mt-1">
+              基準画像 {mismatch.imageSize[0]}×{mismatch.imageSize[1]} とキャリブレーション{" "}
+              {mismatch.calibrationSize[0]}×{mismatch.calibrationSize[1]} のどちらに合わせるか選択してください。
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeResolutionChoice("calibration");
+                  void handleProceed("calibration");
                 }}
-                onBrowse={handlePickImage}
-                dropExtensions={IMAGE_EXTS}
-                placeholder="PNG / JPG 画像をドラッグ＆ドロップ、または参照"
-              />
-            </PropertyRow>
+                className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border ${
+                  resolutionChoice === "calibration"
+                    ? "bg-blue-600 text-white border-blue-600"
+                    : "bg-white/80 text-slate-800 border-white"
+                }`}
+              >
+                キャリブレーション解像度に合わせる
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeResolutionChoice("reference");
+                  void handleProceed("reference");
+                }}
+                className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border ${
+                  resolutionChoice === "reference"
+                    ? "bg-blue-600 text-white border-blue-600"
+                    : "bg-white/80 text-slate-800 border-white"
+                }`}
+              >
+                基準画像の解像度に合わせる
+              </button>
+            </div>
+          </div>
+        )}
 
-            <PropertyRow label="平面の幅 (m)" hint="左下 → 右下の実測長">
+        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto space-y-4">
+          <h2 className="text-[14px] font-bold text-slate-900">実寸・出力先設定</h2>
+
+          <div className="grid grid-cols-2 gap-4">
+            <label className="text-[12px] font-medium text-slate-700">
+              平面の幅 (m) — 左下→右下
               <input
                 type="text"
                 value={homography.width}
                 onChange={(e) => onChangeHomography({ width: e.target.value })}
                 placeholder="例: 2.0"
-                className="w-40 rounded-md border border-hairline px-2.5 py-1.5 text-[13px] font-mono tabular-nums focus:outline-none focus:border-optic"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
-            </PropertyRow>
-
-            <PropertyRow label="平面の高さ (m)" hint="左下 → 左上の実測長">
+            </label>
+            <label className="text-[12px] font-medium text-slate-700">
+              平面の高さ (m) — 左下→左上
               <input
                 type="text"
                 value={homography.height}
                 onChange={(e) => onChangeHomography({ height: e.target.value })}
                 placeholder="例: 1.5"
-                className="w-40 rounded-md border border-hairline px-2.5 py-1.5 text-[13px] font-mono tabular-nums focus:outline-none focus:border-optic"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
-            </PropertyRow>
-
-            <PropertyRow label="出力先 (.npy)" hint=".txt と統合 .npz も同階層に出力">
-              <PathDropField
-                value={homography.output}
-                onChange={(v) => onChangeHomography({ output: v })}
-                onBrowse={handlePickOutput}
-                acceptDrop={false}
-                placeholder="homography_matrix.npy の保存先"
-              />
-            </PropertyRow>
+            </label>
           </div>
 
-          <div className="mt-8 pt-6 border-t border-hairline">
-            <h2 className="text-[15px] font-semibold text-ink-primary">既存のホモグラフィ行列を確認する</h2>
-            <p className="text-[13px] text-ink-secondary mt-1">
-              保存済みの <code className="font-mono text-[12px]">.npy</code> または{" "}
-              <code className="font-mono text-[12px]">.npz</code> を読み込んで完了画面で確認できます。
-            </p>
-            <div className="mt-3 flex items-center gap-2.5">
-              <div className="flex-1 min-w-0">
-                <PathDropField
-                  value={homographyImport}
-                  onChange={onChangeImport}
-                  onBrowse={handlePickImport}
-                  dropExtensions={HOM_EXTS}
-                  placeholder="homography_matrix.npy / homography_bundle.npz"
-                />
-              </div>
+          <div>
+            <div className="text-[12px] font-medium text-slate-700 mb-1">
+              出力先 (.npy) — 同階層に .txt と homography_bundle.npz も出力
+            </div>
+            <div className="flex items-center gap-2 rounded-xl glass-subtle px-3 py-1.5">
+              <input
+                type="text"
+                value={homography.output}
+                onChange={(e) => onChangeHomography({ output: e.target.value })}
+                className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handlePickOutput()}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+                参照
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-white/60">
+            <div className="text-[12px] font-semibold text-slate-700 mb-1.5">
+              既存のホモグラフィ行列 (.npy / .npz) を読み込む
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={homographyImport}
+                onChange={(e) => onChangeImport(e.target.value)}
+                placeholder="homography_matrix.npy / homography_bundle.npz"
+                className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handlePickImport()}
+                className="shrink-0 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800"
+              >
+                参照
+              </button>
               <button
                 type="button"
                 disabled={!homographyImport.trim()}
                 onClick={() => void handleImportHomography()}
-                className="shrink-0 px-3.5 py-1.5 rounded-md border border-hairline-strong bg-rail hover:bg-[#ECEBE6] text-[13px] font-medium text-ink-primary disabled:opacity-45"
+                className="shrink-0 px-3.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-900 disabled:opacity-45"
               >
-                読み込む
+                読込
               </button>
             </div>
           </div>
         </div>
+
+        <div className="glass-panel rounded-2xl px-4 py-3 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={onBack}
+            className="px-4 py-2 rounded-xl bg-white/60 hover:bg-white/85 text-[13px] font-semibold text-slate-700"
+          >
+            キャリブレーションへ戻る
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleProceed()}
+            className="px-6 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm disabled:opacity-50"
+          >
+            {busy ? "歪み補正を準備中..." : "四隅の選択へ進む"}
+          </button>
+        </div>
       </div>
-
-      <footer className="h-[68px] shrink-0 border-t border-hairline px-10 flex items-center justify-between bg-paper">
-        <button
-          type="button"
-          onClick={onBack}
-          className="px-3.5 py-2 rounded-md text-[13px] text-ink-secondary hover:bg-rail"
-        >
-          キャリブレーションへ戻る
-        </button>
-
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleProceed()}
-          className="px-5 py-2 rounded-md bg-optic hover:bg-optic-hover text-white text-[13px] font-medium disabled:opacity-50"
-        >
-          {busy ? "画像を準備中..." : "四隅の選択へ進む"}
-        </button>
-      </footer>
     </div>
   );
 };

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -321,6 +322,66 @@ class CarryGraphyApi:
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    def get_aruco_sample(self, dictionary_name: str) -> dict[str, Any]:
+        try:
+            dict_id = getattr(cv2.aruco, dictionary_name, None)
+            if dict_id is None:
+                return {"ok": False, "error": f"Unknown ArUco dictionary: {dictionary_name}"}
+            dictionary = cv2.aruco.getPredefinedDictionary(dict_id)
+            if hasattr(dictionary, "generateImageMarker"):
+                marker = dictionary.generateImageMarker(0, 96)
+            elif hasattr(cv2.aruco, "generateImageMarker"):
+                marker = cv2.aruco.generateImageMarker(dictionary, 0, 96)
+            else:
+                marker = cv2.aruco.drawMarker(dictionary, 0, 96)
+            bordered = cv2.copyMakeBorder(
+                marker, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=255
+            )
+            ok, encoded = cv2.imencode(".png", bordered)
+            if not ok:
+                return {"ok": False, "error": "サンプルマーカーの生成に失敗しました。"}
+            b64 = base64.b64encode(encoded.tobytes()).decode("ascii")
+            parts = dictionary_name.split("_")
+            grid = parts[1].lower().replace("x", "×") if len(parts) >= 2 else ""
+            count = parts[2] if len(parts) >= 3 else ""
+            return {
+                "ok": True,
+                "data_url": f"data:image/png;base64,{b64}",
+                "grid": grid,
+                "count": count,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def preview_reference_image(self, image_path_str: str) -> dict[str, Any]:
+        raw_path = image_path_str.strip()
+        if not raw_path:
+            return {"ok": False, "error": "基準画像パスが空です。"}
+        img_path = Path(raw_path)
+        if not img_path.is_file():
+            return {"ok": False, "error": f"基準画像が見つかりません: {img_path}"}
+        image = read_image_color(img_path)
+        if image is None or image.size == 0:
+            return {"ok": False, "error": f"画像を読み込めませんでした: {img_path}"}
+        height, width = image.shape[:2]
+        max_dim = max(width, height)
+        if max_dim > 960:
+            scale = 960.0 / float(max_dim)
+            thumb = cv2.resize(
+                image,
+                (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+        else:
+            thumb = image
+        preview_url = self.image_server.set_image("reference_preview", thumb, ext=".png")
+        return {
+            "ok": True,
+            "width": int(width),
+            "height": int(height),
+            "preview_url": preview_url,
+        }
 
     # ------------------------------------------------------------------
     # Colab Hybrid Execution Helpers

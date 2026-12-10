@@ -305,7 +305,7 @@ def _calibration_collect_candidates(
     if can_parallel:
         cap.release()
         try:
-            num_chunks = min(worker_count * 4, max(worker_count, scan_total // 60))
+            num_chunks = min(worker_count * 10, max(worker_count * 2, scan_total // 40))
             chunk_size = max(1, math.ceil(scan_total / num_chunks))
             ranges = [
                 (start, min(scan_total, start + chunk_size))
@@ -314,6 +314,14 @@ def _calibration_collect_candidates(
             candidates: list[_CalibrationCandidate] = []
             image_size: tuple[int, int] | None = None
             processed_total = 0
+            _emit_calibration_progress(
+                progress_callback,
+                "scan",
+                0.0,
+                f"動画フレームを並列解析中: 0 / {scan_total:,}",
+                indeterminate=False,
+                phase=0.0,
+            )
             with ProcessPoolExecutor(max_workers=worker_count) as executor:
                 futures = [
                     executor.submit(
@@ -343,7 +351,7 @@ def _calibration_collect_candidates(
                     _emit_calibration_progress(
                         progress_callback,
                         "scan",
-                        98 * fraction,
+                        90.0 * fraction,
                         f"動画フレームを並列解析中: {processed_total:,} / {scan_total:,}",
                         phase=100 * fraction,
                     )
@@ -352,7 +360,7 @@ def _calibration_collect_candidates(
                 _emit_calibration_progress(
                     progress_callback,
                     "scan",
-                    98,
+                    90.0,
                     f"動画フレームの確認が完了しました: {processed_total:,} / {scan_total:,}",
                     phase=100,
                 )
@@ -389,7 +397,7 @@ def _calibration_collect_candidates(
                 _emit_calibration_progress(
                     progress_callback,
                     "scan",
-                    98 * fraction if fraction is not None else None,
+                    90.0 * fraction if fraction is not None else None,
                     frame_detail,
                     indeterminate=fraction is None,
                     phase=100 * fraction if fraction is not None else None,
@@ -418,7 +426,7 @@ def _calibration_collect_candidates(
         _emit_calibration_progress(
             progress_callback,
             "scan",
-            98,
+            90.0,
             f"動画フレームの確認が完了しました: {frame_index:,} / {scan_total:,}",
             phase=100,
         )
@@ -488,7 +496,7 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
         progress_callback=progress_callback,
     )
     _emit_calibration_progress(
-        progress_callback, "select", 98,
+        progress_callback, "select", 90.0,
         f"検出した候補 {len(candidates):,} 件から使用フレームを選択しています", phase=0,
     )
     top_n = int(config["top_n"])
@@ -498,7 +506,7 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
         reverse=True,
     )[:top_n]
     _emit_calibration_progress(
-        progress_callback, "select", 98.3,
+        progress_callback, "select", 92.0,
         f"使用フレーム {len(selected):,} 件を決定しました", phase=100,
     )
     if len(selected) < 3:
@@ -507,25 +515,25 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
     max_coverage = max(item.coverage for item in selected)
     flags = cv2.CALIB_FIX_K3 if max_coverage < float(config["low_coverage"]) else 0
     _emit_calibration_progress(
-        progress_callback, "calibration", 98.3,
-        f"{len(selected):,} フレームからカメラ行列を計算しています", indeterminate=True,
+        progress_callback, "calibration", 92.0,
+        f"{len(selected):,} フレームからカメラ行列を計算しています", indeterminate=False,
     )
     rms, camera_matrix, distortion, rvecs, tvecs = _calibration_run_solver(selected, board, image_size, flags)
-    _emit_calibration_progress(progress_callback, "calibration", 99, "カメラ行列の計算が完了しました。歪みモデルを確認しています")
+    _emit_calibration_progress(progress_callback, "calibration", 97.0, "カメラ行列の計算が完了しました。歪みモデルを確認しています")
     monotonic, min_derivative = _calibration_is_monotonic(camera_matrix, distortion, image_size)
     fallback_used = False
     if not monotonic:
         fallback_used = True
         _emit_calibration_progress(
-            progress_callback, "fallback", 99,
-            "歪みモデルの条件に合わせ、制約を追加して再計算しています", indeterminate=True,
+            progress_callback, "fallback", 97.0,
+            "歪みモデルの条件に合わせ、制約を追加して再計算しています", indeterminate=False,
         )
         flags |= cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3
         rms, camera_matrix, distortion, rvecs, tvecs = _calibration_run_solver(
             selected, board, image_size, flags
         )
         monotonic, min_derivative = _calibration_is_monotonic(camera_matrix, distortion, image_size)
-        _emit_calibration_progress(progress_callback, "fallback", 99.5, "再計算と歪みモデルの確認が完了しました")
+        _emit_calibration_progress(progress_callback, "fallback", 98.5, "再計算と歪みモデルの確認が完了しました")
 
     folding_check = {
         "radial_monotonic": bool(monotonic),
@@ -533,7 +541,7 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
         "fallback_used": fallback_used,
     }
     output = Path(str(config["output"]))
-    _emit_calibration_progress(progress_callback, "save", 99.8, "キャリブレーション結果をファイルに保存しています")
+    _emit_calibration_progress(progress_callback, "save", 99.0, "キャリブレーション結果をファイルに保存しています")
     output.mkdir(parents=True, exist_ok=True)
     np.savez(
         output / "calibration.npz",

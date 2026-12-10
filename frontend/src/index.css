@@ -8,9 +8,9 @@
   #root {
     height: 100%;
     margin: 0;
-    background-color: #ffffff;
-    color: #1f2328;
+    color: #0f172a;
     font-family: "Inter", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background: linear-gradient(135deg, #e0e7ff 0%, #dbeafe 38%, #ede9fe 72%, #fce7f3 100%);
   }
 
   input,
@@ -25,10 +25,79 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Quiet Notion-like scrollbars */
+/* Light Glassmorphism surfaces */
+.glass-panel {
+  background: rgba(255, 255, 255, 0.58);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow: 0 8px 32px rgba(31, 38, 135, 0.09);
+}
+
+.glass-subtle {
+  background: rgba(255, 255, 255, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+}
+
+.glass-modal {
+  background: rgba(255, 255, 255, 0.84);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
+}
+
+/* Smooth animated progress bar gradient */
+@keyframes progress-shimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.progress-gradient-running {
+  background-image: linear-gradient(90deg, #2563eb 0%, #6366f1 35%, #38bdf8 65%, #2563eb 100%);
+  background-size: 200% 100%;
+  animation: progress-shimmer 1.8s linear infinite;
+}
+
+.progress-gradient-idle {
+  background-image: linear-gradient(90deg, #2563eb 0%, #4f46e5 100%);
+}
+
+/* Clean custom range slider */
+input[type="range"].glass-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.35);
+  outline: none;
+}
+
+input[type="range"].glass-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #2563eb;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+input[type="range"].glass-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+/* Quiet scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
@@ -36,10 +105,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #d3d1cb;
+  background: rgba(100, 116, 139, 0.35);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #9ca3af;
+  background: rgba(100, 116, 139, 0.55);
 }
