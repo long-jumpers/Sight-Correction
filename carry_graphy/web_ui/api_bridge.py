@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -42,6 +43,8 @@ from ..core.homography import (
 )
 from ..core.settings import SettingsStore, get_section
 from ..paths import APP_DIR, DEFAULT_RESULTS_DIR
+from .colab_cli_launcher import SUPPORTED_RUNTIMES, ColabCliLauncher
+from .colab_client import ColabCancelledError, ColabClient
 from .image_server import ImageServer
 
 
@@ -94,6 +97,9 @@ class CarryGraphyApi:
         self._lock = threading.Lock()
         self._calibration_process: subprocess.Popen[str] | None = None
         self._calibration_cancelled = False
+        self._colab_thread: threading.Thread | None = None
+        self._colab_cancel_event = threading.Event()
+        self._colab_launcher = ColabCliLauncher(APP_DIR)
 
         # Active workflow state
         self._calibration_data: dict[str, Any] | None = None
@@ -155,9 +161,17 @@ class CarryGraphyApi:
             "height": "",
             "output": str(DEFAULT_RESULTS_DIR / "homography" / "homography_matrix.npy"),
         }
+        colab_defaults = {
+            "mode": "local",
+            "runtime": "T4",
+            "high_mem": False,
+            "notebook_url": "",
+            "notebook_token": "",
+        }
         saved_cal = get_section(saved, "calibration")
         saved_board = get_section(saved, "board")
         saved_hom = get_section(saved, "homography")
+        saved_colab = get_section(saved, "colab")
         self._directories = {
             str(k): str(v) for k, v in get_section(saved, "directories").items() if isinstance(v, str)
         }
@@ -166,6 +180,14 @@ class CarryGraphyApi:
             "calibration": {k: str(saved_cal.get(k, v)) for k, v in cal_defaults.items()},
             "board": {k: str(saved_board.get(k, v)) for k, v in board_defaults.items()},
             "homography": {k: str(saved_hom.get(k, v)) for k, v in hom_defaults.items()},
+            "colab": {
+                "mode": str(saved_colab.get("mode", colab_defaults["mode"])),
+                "runtime": str(saved_colab.get("runtime", colab_defaults["runtime"])),
+                "high_mem": bool(saved_colab.get("high_mem", colab_defaults["high_mem"])),
+                "notebook_url": str(saved_colab.get("notebook_url", colab_defaults["notebook_url"])),
+                "notebook_token": str(saved_colab.get("notebook_token", colab_defaults["notebook_token"])),
+            },
+            "colab_runtimes": list(SUPPORTED_RUNTIMES),
             "calibration_import": str(saved.get("calibration_import", "")),
             "homography_import": str(saved.get("homography_import", "")),
             "resolution_choice": str(saved.get("resolution_choice", "calibration")),
@@ -182,6 +204,7 @@ class CarryGraphyApi:
                 "calibration": dict(payload.get("calibration", {})),
                 "board": dict(payload.get("board", {})),
                 "homography": dict(payload.get("homography", {})),
+                "colab": dict(payload.get("colab", {})),
                 "calibration_import": str(payload.get("calibration_import", "")),
                 "homography_import": str(payload.get("homography_import", "")),
                 "resolution_choice": str(payload.get("resolution_choice", "calibration")),
@@ -213,11 +236,12 @@ class CarryGraphyApi:
 
             if kind == "folder":
                 result = self._window.create_file_dialog(dlg_folder, directory=start_dir)
-            elif kind in {"save_board", "save_homography", "save_warped"}:
+            elif kind in {"save_board", "save_homography", "save_warped", "save_notebook"}:
                 file_types = {
                     "save_board": ("PNG 画像 (*.png)",),
                     "save_homography": ("NumPy ファイル (*.npy)",),
                     "save_warped": ("PNG 画像 (*.png)", "JPEG 画像 (*.jpg;*.jpeg)"),
+                    "save_notebook": ("Jupyter Notebook (*.ipynb)",),
                 }[kind]
                 result = self._window.create_file_dialog(
                     dlg_save,
@@ -299,14 +323,69 @@ class CarryGraphyApi:
             return {"ok": False, "error": str(exc)}
 
     # ------------------------------------------------------------------
+    # Colab Hybrid Execution Helpers
+    # ------------------------------------------------------------------
+
+    def colab_get_status(self) -> dict[str, Any]:
+        try:
+            return {"ok": True, **self._colab_launcher.get_status()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def colab_test_connection(self, server_url: str, api_token: str) -> dict[str, Any]:
+        try:
+            health = ColabClient(server_url, api_token).check_health(timeout=10.0)
+            return {"ok": True, "health": health}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def colab_start_ssh(self, runtime: str = "T4", high_mem: bool = False) -> dict[str, Any]:
+        try:
+            status = self._colab_launcher.ensure_started(runtime=runtime, high_mem=bool(high_mem))
+            return {"ok": True, **status}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), **self._colab_launcher.get_status()}
+
+    def colab_stop_ssh(self) -> dict[str, Any]:
+        try:
+            return {"ok": True, **self._colab_launcher.stop()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def colab_export_notebook(self, target_path: str = "") -> dict[str, Any]:
+        src = APP_DIR / "colab" / "launch_colab_server.ipynb"
+        if not src.is_file():
+            return {"ok": False, "error": f"ノートブックが見つかりません: {src}"}
+        dest_raw = target_path.strip()
+        if not dest_raw:
+            picked = self.pick_file("save_notebook", default_name="launch_colab_server.ipynb")
+            if not picked.get("ok"):
+                return picked
+            if picked.get("cancelled"):
+                return {"ok": True, "cancelled": True, "path": ""}
+            dest_raw = str(picked.get("path", ""))
+        if not dest_raw:
+            return {"ok": True, "cancelled": True, "path": ""}
+        try:
+            dest = Path(dest_raw)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+            return {"ok": True, "cancelled": False, "path": str(dest)}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------
     # Step 2: Calibration
     # ------------------------------------------------------------------
 
     def start_calibration(self, values: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            if self._calibration_process is not None and self._calibration_process.poll() is None:
+            local_busy = self._calibration_process is not None and self._calibration_process.poll() is None
+            colab_busy = self._colab_thread is not None and self._colab_thread.is_alive()
+            if local_busy or colab_busy:
                 return {"ok": False, "error": "すでにキャリブレーション解析を実行中です。"}
             self._calibration_cancelled = False
+            self._colab_cancel_event.clear()
 
         video_raw = str(values.get("video", "")).strip()
         output_raw = str(values.get("output", "")).strip()
@@ -337,8 +416,61 @@ class CarryGraphyApi:
         except ValueError as exc:
             return {"ok": False, "error": f"設定値の形式が正しくありません: {exc}"}
 
-        command = build_worker_command(config)
         output_dir = Path(output_raw)
+        exec_mode = str(values.get("exec_mode", "local")).strip()
+
+        if exec_mode in {"colab_ssh", "colab_notebook"}:
+            def _colab_worker() -> None:
+                try:
+                    if exec_mode == "colab_ssh":
+                        status = self._colab_launcher.ensure_started(
+                            runtime=str(values.get("colab_runtime", "T4")),
+                            high_mem=bool(values.get("colab_high_mem", False)),
+                            log_cb=lambda msg: self._emit_event("pywebview:calibration", {"type": "log", "line": msg}),
+                        )
+                        server_url = str(status.get("server_url", ""))
+                        api_token = str(status.get("api_token", ""))
+                    else:
+                        server_url = str(values.get("colab_url", "")).strip()
+                        api_token = str(values.get("colab_token", "")).strip()
+
+                    client = ColabClient(server_url, api_token)
+                    client.run_calibration_job(
+                        video_path,
+                        config,
+                        output_dir,
+                        cancel_event=self._colab_cancel_event,
+                        progress_cb=lambda prog: self._emit_event("pywebview:calibration", {"type": "progress", "progress": prog}),
+                        log_cb=lambda line: self._emit_event("pywebview:calibration", {"type": "log", "line": line}),
+                    )
+                    data = read_calibration_result(output_dir)
+                    summary_path = write_calibration_summary(output_dir, data)
+                    self._calibration_data = data
+                    suggested_hom = str(_derive_homography_output_path(output_dir, is_file=False))
+                    self._emit_event(
+                        "pywebview:calibration",
+                        {
+                            "type": "done",
+                            "calibration": _serialize_calibration_data(data, str(output_dir / "calibration.npz")),
+                            "summary_path": str(summary_path),
+                            "suggested_homography_output": suggested_hom,
+                        },
+                    )
+                except ColabCancelledError:
+                    self._emit_event("pywebview:calibration", {"type": "cancelled"})
+                except Exception as exc:
+                    self._emit_event("pywebview:calibration", {"type": "error", "error": str(exc)})
+                finally:
+                    with self._lock:
+                        self._colab_thread = None
+
+            t = threading.Thread(target=_colab_worker, daemon=True, name="ColabCalibrationRunner")
+            with self._lock:
+                self._colab_thread = t
+            t.start()
+            return {"ok": True}
+
+        command = build_worker_command(config)
 
         def _worker() -> None:
             try:
@@ -409,9 +541,12 @@ class CarryGraphyApi:
 
     def cancel_calibration(self) -> dict[str, Any]:
         with self._lock:
+            colab_active = self._colab_thread is not None and self._colab_thread.is_alive()
+            if colab_active:
+                self._colab_cancel_event.set()
             proc = self._calibration_process
             if proc is None or proc.poll() is not None:
-                return {"ok": True, "cancelled": False}
+                return {"ok": True, "cancelled": colab_active}
             self._calibration_cancelled = True
         try:
             proc.terminate()
@@ -636,4 +771,5 @@ class CarryGraphyApi:
 
     def shutdown(self) -> None:
         self.cancel_calibration()
+        self._colab_launcher.shutdown()
         self.image_server.stop()

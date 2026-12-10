@@ -3,3 +3,4 @@ opencv-contrib-python>=4.7
 customtkinter>=5.2
 tkinterdnd2>=0.4
 pywebview>=6.0
+requests>=2.31

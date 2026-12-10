@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Plug, Unplug } from "lucide-react";
 import {
   CalibrationForm,
   CalibrationResult,
+  ColabForm,
+  ColabStatus,
   subscribeCalibrationEvents,
   subscribeFileDrops,
   waitForApi,
@@ -12,10 +14,13 @@ import { PropertyRow } from "../components/PropertyRow";
 
 interface CalibrationPageProps {
   calibration: CalibrationForm;
+  colab: ColabForm;
+  colabRuntimes: string[];
   calibrationImport: string;
   dictionaries: string[];
   advancedOpen: boolean;
   onChangeCalibration: (patch: Partial<CalibrationForm>) => void;
+  onChangeColab: (patch: Partial<ColabForm>) => void;
   onChangeImport: (path: string) => void;
   onToggleAdvanced: (open: boolean) => void;
   onCalibrationReady: (
@@ -34,10 +39,13 @@ const CAL_EXTS = [".npz", ".npy"];
 
 export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   calibration,
+  colab,
+  colabRuntimes,
   calibrationImport,
   dictionaries,
   advancedOpen,
   onChangeCalibration,
+  onChangeColab,
   onChangeImport,
   onToggleAdvanced,
   onCalibrationReady,
@@ -52,6 +60,19 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   const [progressDetail, setProgressDetail] = useState("処理開始を待っています");
   const [logsOpen, setLogsOpen] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
+  const [colabStatus, setColabStatus] = useState<ColabStatus | null>(null);
+  const [colabBusy, setColabBusy] = useState(false);
+  const [notebookHealth, setNotebookHealth] = useState<ColabStatus["last_health"] | null>(null);
+
+  useEffect(() => {
+    if (colab.mode !== "colab_ssh") return;
+    waitForApi()
+      .then((api) => api.colab_get_status())
+      .then((res) => {
+        if (res.ok) setColabStatus(res as ColabStatus);
+      })
+      .catch(() => {});
+  }, [colab.mode]);
 
   useEffect(() => {
     return subscribeCalibrationEvents((ev) => {
@@ -132,15 +153,84 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
     setLogs([]);
     setProgressPct(0);
     setIndeterminate(true);
-    setProgressDetail("ワーカーを起動しています...");
+    setProgressDetail(
+      colab.mode === "local" ? "ワーカーを起動しています..." : "Colab へ接続・送信しています..."
+    );
     setBusy(true);
     const api = await waitForApi();
-    const res = await api.start_calibration({ ...calibration });
+    const res = await api.start_calibration({
+      ...calibration,
+      exec_mode: colab.mode,
+      colab_runtime: colab.runtime,
+      colab_high_mem: colab.high_mem,
+      colab_url: colab.notebook_url,
+      colab_token: colab.notebook_token,
+    });
     if (!res.ok) {
       setBusy(false);
       setIndeterminate(false);
       setProgressDetail("入力内容を確認してください");
       onNotify(res.error || "開始できませんでした。", "warning");
+    }
+  };
+
+  const handleStartSsh = async () => {
+    setColabBusy(true);
+    try {
+      const api = await waitForApi();
+      const res = await api.colab_start_ssh(colab.runtime, colab.high_mem);
+      setColabStatus(res as ColabStatus);
+      if (!res.ok) {
+        onNotify(res.error || "Colab SSH 接続に失敗しました。", "danger");
+        return;
+      }
+      onNotify(`Colab (${colab.runtime}) に接続しました`, "success");
+    } finally {
+      setColabBusy(false);
+    }
+  };
+
+  const handleStopSsh = async () => {
+    setColabBusy(true);
+    try {
+      const api = await waitForApi();
+      const res = await api.colab_stop_ssh();
+      setColabStatus(res as ColabStatus);
+      onNotify("Colab SSH 接続を切断しました", "info");
+    } finally {
+      setColabBusy(false);
+    }
+  };
+
+  const handleTestNotebook = async () => {
+    setColabBusy(true);
+    try {
+      const api = await waitForApi();
+      const res = await api.colab_test_connection(colab.notebook_url, colab.notebook_token);
+      if (!res.ok || !res.health) {
+        setNotebookHealth(null);
+        onNotify(res.error || "接続テストに失敗しました。", "danger");
+        return;
+      }
+      setNotebookHealth(res.health);
+      onNotify(
+        `接続成功: ${res.health.gpu || "CPU"} (${res.health.cpu_count || "-"} CPU, ${res.health.latency_ms} ms)`,
+        "success"
+      );
+    } finally {
+      setColabBusy(false);
+    }
+  };
+
+  const handleExportNotebook = async () => {
+    const api = await waitForApi();
+    const res = await api.colab_export_notebook("");
+    if (!res.ok) {
+      onNotify(res.error || "ノートブックを保存できませんでした。", "warning");
+      return;
+    }
+    if (!res.cancelled && res.path) {
+      onNotify(`ノートブックを保存しました: ${res.path}`, "success");
     }
   };
 
@@ -172,6 +262,159 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
             <code className="font-mono text-[12px] bg-rail px-1.5 py-0.5 rounded">calibration.npz</code>{" "}
             を読み込むこともできます。
           </p>
+
+          <div className="mt-6 inline-flex rounded-md border border-hairline bg-rail p-1 gap-1">
+            {(
+              [
+                ["local", "ローカル（並列）"],
+                ["colab_ssh", "Colab SSH直結"],
+                ["colab_notebook", "Colab ノートブック"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                disabled={busy}
+                onClick={() => onChangeColab({ mode })}
+                className={[
+                  "px-3 py-1.5 rounded text-[12px] font-medium transition-colors duration-100",
+                  colab.mode === mode
+                    ? "bg-paper text-ink-primary border border-hairline"
+                    : "text-ink-secondary hover:text-ink-primary",
+                ].join(" ")}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {colab.mode === "colab_ssh" && (
+            <div className="mt-4 rounded-lg border border-hairline bg-rail p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <label className="text-[12px] text-ink-secondary flex items-center gap-2">
+                    ランタイム
+                    <select
+                      value={colab.runtime}
+                      disabled={busy || colabBusy}
+                      onChange={(e) => onChangeColab({ runtime: e.target.value })}
+                      className="rounded border border-hairline bg-paper px-2 py-1 text-[12px] font-mono text-ink-primary"
+                    >
+                      {colabRuntimes.map((rt) => (
+                        <option key={rt} value={rt}>
+                          {rt}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[12px] text-ink-secondary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={colab.high_mem}
+                      disabled={busy || colabBusy || colab.runtime === "L4"}
+                      onChange={(e) => onChangeColab({ high_mem: e.target.checked })}
+                      className="accent-optic"
+                    />
+                    High-RAM
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {colabStatus?.connected ? (
+                    <button
+                      type="button"
+                      disabled={busy || colabBusy}
+                      onClick={() => void handleStopSsh()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-hairline-strong bg-paper hover:bg-[#EFEFEA] text-[12px] font-medium text-ink-primary"
+                    >
+                      <Unplug className="w-3.5 h-3.5" />
+                      切断
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy || colabBusy}
+                      onClick={() => void handleStartSsh()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-hairline-strong bg-paper hover:bg-[#EFEFEA] text-[12px] font-medium text-ink-primary"
+                    >
+                      <Plug className="w-3.5 h-3.5" />
+                      {colabBusy ? "接続中..." : "SSH接続を開始"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="text-[12px] text-ink-secondary flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span>
+                  状態:{" "}
+                  <strong className={colabStatus?.connected ? "text-[#15803D]" : "text-ink-primary"}>
+                    {colabStatus?.connected ? "接続済み" : "未接続"}
+                  </strong>
+                </span>
+                {colabStatus?.last_health && (
+                  <span className="font-mono">
+                    {colabStatus.last_health.gpu || "CPU"} ({colabStatus.last_health.cpu_count || "-"} CPU,{" "}
+                    {colabStatus.last_health.latency_ms} ms)
+                  </span>
+                )}
+                {colabStatus?.prereqs && !colabStatus.prereqs.has_colab_cli && (
+                  <span className="text-[#A15C07]">
+                    colab CLI が未検出です（手動接続は「Colab ノートブック」を使用できます）
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {colab.mode === "colab_notebook" && (
+            <div className="mt-4 rounded-lg border border-hairline bg-rail p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="text-[12px] text-ink-secondary">
+                  Colab でノートブックを実行し、セル 3 に表示された URL と API トークンを入力してください。
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleExportNotebook()}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-hairline-strong bg-paper hover:bg-[#EFEFEA] text-[12px] font-medium text-ink-primary"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  ノートブック (.ipynb) を保存
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={colab.notebook_url}
+                  onChange={(e) => onChangeColab({ notebook_url: e.target.value })}
+                  placeholder="https://xxxx.trycloudflare.com"
+                  className="rounded border border-hairline bg-paper px-2.5 py-1.5 text-[12px] font-mono focus:outline-none focus:border-optic"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={colab.notebook_token}
+                    onChange={(e) => onChangeColab({ notebook_token: e.target.value })}
+                    placeholder="API トークン"
+                    className="flex-1 min-w-0 rounded border border-hairline bg-paper px-2.5 py-1.5 text-[12px] font-mono focus:outline-none focus:border-optic"
+                  />
+                  <button
+                    type="button"
+                    disabled={colabBusy || !colab.notebook_url.trim() || !colab.notebook_token.trim()}
+                    onClick={() => void handleTestNotebook()}
+                    className="shrink-0 px-3 py-1.5 rounded border border-hairline-strong bg-paper hover:bg-[#EFEFEA] text-[12px] font-medium disabled:opacity-45"
+                  >
+                    {colabBusy ? "確認中..." : "接続テスト"}
+                  </button>
+                </div>
+              </div>
+              {notebookHealth && (
+                <div className="text-[12px] font-mono text-[#15803D]">
+                  接続 OK: {notebookHealth.gpu || "CPU"} ({notebookHealth.cpu_count || "-"} CPU,{" "}
+                  {notebookHealth.latency_ms} ms)
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="mt-7 border-t border-hairline">
             <PropertyRow label="入力動画" hint="MP4 / AVI / MOV に対応">

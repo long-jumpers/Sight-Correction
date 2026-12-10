@@ -26,6 +26,33 @@ export interface HomographyForm {
   output: string;
 }
 
+export interface ColabForm {
+  mode: "local" | "colab_ssh" | "colab_notebook";
+  runtime: string;
+  high_mem: boolean;
+  notebook_url: string;
+  notebook_token: string;
+}
+
+export interface ColabStatus {
+  connected: boolean;
+  server_url: string;
+  api_token: string;
+  runtime: string;
+  last_health?: {
+    status?: string;
+    cpu_count?: number;
+    gpu?: string;
+    latency_ms?: number;
+  } | null;
+  last_error?: string;
+  prereqs?: {
+    has_colab_cli: boolean;
+    has_ssh: boolean;
+    has_ssh_key: boolean;
+  };
+}
+
 export interface CalibrationResult {
   width: number;
   height: number;
@@ -60,6 +87,8 @@ export interface InitialStateResponse {
   calibration: CalibrationForm;
   board: BoardForm;
   homography: HomographyForm;
+  colab: ColabForm;
+  colab_runtimes: string[];
   calibration_import: string;
   homography_import: string;
   resolution_choice: string;
@@ -102,8 +131,21 @@ type PyWebViewApi = {
     height_px?: number;
     preview_url?: string;
   }>;
-  start_calibration: (values: Record<string, string>) => Promise<{ ok: boolean; error?: string }>;
+  start_calibration: (values: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   cancel_calibration: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
+  colab_get_status: () => Promise<{ ok: boolean; error?: string } & Partial<ColabStatus>>;
+  colab_test_connection: (
+    server_url: string,
+    api_token: string
+  ) => Promise<{ ok: boolean; error?: string; health?: ColabStatus["last_health"] }>;
+  colab_start_ssh: (
+    runtime: string,
+    high_mem: boolean
+  ) => Promise<{ ok: boolean; error?: string } & Partial<ColabStatus>>;
+  colab_stop_ssh: () => Promise<{ ok: boolean; error?: string } & Partial<ColabStatus>>;
+  colab_export_notebook: (
+    target_path?: string
+  ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
   import_calibration: (path_str: string) => Promise<{
     ok: boolean;
     error?: string;

@@ -3,6 +3,7 @@ import {
   BoardForm,
   CalibrationForm,
   CalibrationResult,
+  ColabForm,
   HomographyCompletion,
   HomographyForm,
   waitForApi,
@@ -41,6 +42,13 @@ const DEFAULT_CALIBRATION: CalibrationForm = {
 
 const DEFAULT_BOARD: BoardForm = { dpi: "300", output: "" };
 const DEFAULT_HOMOGRAPHY: HomographyForm = { image: "", width: "", height: "", output: "" };
+const DEFAULT_COLAB: ColabForm = {
+  mode: "local",
+  runtime: "T4",
+  high_mem: false,
+  notebook_url: "",
+  notebook_token: "",
+};
 
 export const App: React.FC = () => {
   const [ready, setReady] = useState(false);
@@ -51,6 +59,8 @@ export const App: React.FC = () => {
   const [calibration, setCalibration] = useState<CalibrationForm>(DEFAULT_CALIBRATION);
   const [board, setBoard] = useState<BoardForm>(DEFAULT_BOARD);
   const [homography, setHomography] = useState<HomographyForm>(DEFAULT_HOMOGRAPHY);
+  const [colab, setColab] = useState<ColabForm>(DEFAULT_COLAB);
+  const [colabRuntimes, setColabRuntimes] = useState<string[]>(["CPU", "T4", "L4", "A100", "H100"]);
   const [calibrationImport, setCalibrationImport] = useState("");
   const [homographyImport, setHomographyImport] = useState("");
   const [resolutionChoice, setResolutionChoice] = useState("calibration");
@@ -94,6 +104,8 @@ export const App: React.FC = () => {
         setCalibration(state.calibration);
         setBoard(state.board);
         setHomography(state.homography);
+        if (state.colab) setColab(state.colab);
+        if (state.colab_runtimes?.length) setColabRuntimes(state.colab_runtimes);
         setCalibrationImport(state.calibration_import);
         setHomographyImport(state.homography_import);
         setResolutionChoice(state.resolution_choice);
@@ -121,6 +133,7 @@ export const App: React.FC = () => {
             calibration,
             board,
             homography,
+            colab,
             calibration_import: calibrationImport,
             homography_import: homographyImport,
             resolution_choice: resolutionChoice,
@@ -135,6 +148,7 @@ export const App: React.FC = () => {
     calibration,
     board,
     homography,
+    colab,
     calibrationImport,
     homographyImport,
     resolutionChoice,
@@ -188,10 +202,13 @@ export const App: React.FC = () => {
         {currentStep === 1 && (
           <CalibrationPage
             calibration={calibration}
+            colab={colab}
+            colabRuntimes={colabRuntimes}
             calibrationImport={calibrationImport}
             dictionaries={dictionaries}
             advancedOpen={advancedOpen}
             onChangeCalibration={(patch) => setCalibration((prev) => ({ ...prev, ...patch }))}
+            onChangeColab={(patch) => setColab((prev) => ({ ...prev, ...patch }))}
             onChangeImport={setCalibrationImport}
             onToggleAdvanced={setAdvancedOpen}
             onCalibrationReady={(result, suggestedHom, autoAdvance) => {
