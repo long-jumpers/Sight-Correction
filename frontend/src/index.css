@@ -94,6 +94,99 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
   transform: scale(1.12);
 }
 
+/* Global tactile button hover & press feedback */
+@layer base {
+  button:not(:disabled) {
+    cursor: pointer;
+    transition-property: transform, background-color, border-color, color, box-shadow, opacity, filter;
+    transition-duration: 160ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transform-origin: center;
+  }
+
+  button:focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  button:not(:disabled):not(.btn-dropzone):not(.btn-phase-active):not(.btn-wide):not(.btn-inline):hover {
+    transform: translateY(-1px) scale(1.035);
+    filter: brightness(1.04);
+    box-shadow: 0 6px 18px rgba(37, 99, 235, 0.16), inset 0 0 0 1px rgba(59, 130, 246, 0.32);
+  }
+
+  button:not(:disabled):not(.btn-dropzone):not(.btn-phase-active):not(.btn-wide):not(.btn-inline):active {
+    transform: translateY(0px) scale(0.955);
+    filter: brightness(0.96);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+    transition-duration: 70ms;
+  }
+
+  button.btn-wide:not(:disabled):hover {
+    transform: translateY(-1px) scale(1.01);
+    filter: brightness(1.05);
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.18);
+  }
+
+  button.btn-wide:not(:disabled):active {
+    transform: translateY(0px) scale(0.985);
+    filter: brightness(0.96);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+    transition-duration: 70ms;
+  }
+
+  button.btn-inline:not(:disabled) {
+    position: relative;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+  }
+
+  button.btn-inline:not(:disabled):hover {
+    color: #1d4ed8;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+    text-decoration-thickness: 1.5px;
+  }
+
+  button.btn-inline:not(:disabled):active {
+    opacity: 0.72;
+    transition-duration: 70ms;
+  }
+
+  button.btn-phase-active:not(:disabled):hover {
+    transform: scale(1.045);
+    box-shadow: 0 8px 22px rgba(37, 99, 235, 0.18);
+  }
+
+  button.btn-phase-active:not(:disabled):active {
+    transform: scale(0.985);
+    transition-duration: 70ms;
+  }
+
+  button.btn-dropzone:not(:disabled):hover {
+    transform: scale(1.01);
+    border-color: rgba(37, 99, 235, 0.7);
+    background-color: rgba(239, 246, 255, 0.7);
+    box-shadow: 0 8px 24px rgba(37, 99, 235, 0.14);
+  }
+
+  button.btn-dropzone:not(:disabled):active {
+    transform: scale(0.985);
+    background-color: rgba(219, 234, 254, 0.78);
+    transition-duration: 70ms;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button:not(:disabled) {
+    transition-duration: 0ms !important;
+  }
+  button:not(:disabled):hover,
+  button:not(:disabled):active {
+    transform: none !important;
+  }
+}
+
 /* Quiet scrollbars */
 ::-webkit-scrollbar {
   width: 7px;

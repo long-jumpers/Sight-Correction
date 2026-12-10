@@ -208,11 +208,10 @@ export const PointPage: React.FC<PointPageProps> = ({
 
           <div className="space-y-3">
             <div className="rounded-xl glass-subtle p-3 text-[11px] text-slate-600 space-y-1">
-              <div>・左クリックで頂点を追加</div>
-              <div>・頂点ドラッグで移動</div>
-              <div>・背景ドラッグで画像パン</div>
+              <div>・左クリックで四隅を追加</div>
+              <div>・右クリック＋ドラッグで拡大画像を移動</div>
               <div>・ホイールで最大 30x 拡大</div>
-              <div>・矢印キー 1px / Shift+矢印 0.1px</div>
+              <div>・矢印キー 1px / Shift+矢印 0.1px（選択中）</div>
             </div>
 
             <div className="flex flex-col gap-2">
@@ -220,14 +219,14 @@ export const PointPage: React.FC<PointPageProps> = ({
                 type="button"
                 disabled={!canSave}
                 onClick={() => void handleSave()}
-                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm disabled:opacity-45"
+                className="btn-wide w-full py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm disabled:opacity-45"
               >
                 {busy ? "計算・保存中..." : "行列を算出して保存"}
               </button>
               <button
                 type="button"
                 onClick={onBack}
-                className="w-full py-2 rounded-xl bg-white/60 hover:bg-white/85 text-[12px] font-semibold text-slate-700"
+                className="btn-wide w-full py-2 rounded-xl bg-white/60 hover:bg-white/85 text-[12px] font-semibold text-slate-700"
               >
                 ホモグラフィ設定へ戻る
               </button>

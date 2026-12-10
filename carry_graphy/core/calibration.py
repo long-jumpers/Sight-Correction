@@ -101,24 +101,8 @@ def _create_detectors(dictionary: Any, board: Any) -> tuple[Any, Any | None]:
 
 
 def _open_video_capture(video_path: Path) -> cv2.VideoCapture:
-    cap: cv2.VideoCapture | None = None
-    try:
-        if hasattr(cv2, "CAP_FFMPEG") and hasattr(cv2, "CAP_PROP_HW_ACCELERATION") and hasattr(cv2, "VIDEO_ACCELERATION_ANY"):
-            cap = cv2.VideoCapture(
-                str(video_path),
-                cv2.CAP_FFMPEG,
-                [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY],
-            )
-            if cap is not None and cap.isOpened():
-                return cap
-            if cap is not None:
-                cap.release()
-    except Exception:
-        if cap is not None:
-            try:
-                cap.release()
-            except Exception:
-                pass
+    # Use reliable software decode (D3D11VA/HW_ACCELERATION fails with 0x80070057
+    # on some Windows GPUs and frame seeks).
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video: {video_path}")
@@ -564,13 +548,19 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
 
 
 def calibration_worker_entry(config_text: str) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     try:
         config = json.loads(config_text)
         if not isinstance(config, dict):
             raise ValueError("解析設定の形式が不正です")
 
         def write_progress(progress: dict[str, object]) -> None:
-            print("PROGRESS " + json.dumps(progress, ensure_ascii=False), file=sys.stderr, flush=True)
+            print("PROGRESS " + json.dumps(progress, ensure_ascii=True), file=sys.stderr, flush=True)
 
         summary = run_calibration(config, write_progress)
         print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)

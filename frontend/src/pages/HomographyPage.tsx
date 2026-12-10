@@ -172,8 +172,8 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   };
 
   return (
-    <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[2fr_3fr] gap-4">
-      {/* Left Column (2): Reference Image Drop + Thumbnail Preview */}
+    <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[1fr_2fr] gap-4">
+      {/* Left Column (1): Reference Image Drop + Thumbnail Preview */}
       <div className="glass-panel rounded-2xl p-4 flex flex-col gap-3 min-h-0">
         <div className="flex items-center justify-between">
           <h2 className="text-[14px] font-bold text-slate-900">基準画像</h2>
@@ -202,7 +202,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
             }
           }}
           className={[
-            "flex-1 min-h-[220px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-3 overflow-hidden transition-all duration-150 cursor-pointer",
+            "btn-dropzone group flex-1 min-h-[220px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-3 overflow-hidden transition-all duration-150 cursor-pointer",
             dragImage
               ? "border-blue-500 bg-blue-500/10"
               : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
@@ -216,13 +216,16 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
             />
           ) : (
             <div className="text-center space-y-2">
-              <div className="w-11 h-11 rounded-2xl bg-blue-500/15 text-blue-600 flex items-center justify-center mx-auto">
+              <div className="w-11 h-11 rounded-2xl bg-blue-500/15 group-hover:bg-blue-600/20 group-hover:scale-105 transition-transform duration-150 text-blue-600 flex items-center justify-center mx-auto">
                 <ImageIcon className="w-5 h-5" />
               </div>
               <div className="text-[14px] font-semibold text-slate-800">
-                画像ドラッグ＆ドロップ 及び クリックで選択
+                基準画像を読み込む
               </div>
-              <div className="text-[12px] text-slate-500">PNG / JPG / BMP / TIFF</div>
+              <div className="text-[12px] text-slate-600">
+                ここにドラッグ＆ドロップするか、クリックして選択
+              </div>
+              <div className="text-[11px] text-slate-400">PNG / JPG / BMP / TIFF</div>
             </div>
           )}
         </button>
@@ -284,7 +287,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
             <button
               type="button"
               onClick={() => setDetailsOpen(!detailsOpen)}
-              className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+              className="btn-inline mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-slate-600"
             >
               {detailsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
               詳細パラメータを表示

@@ -166,7 +166,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
           <button
             type="button"
             onClick={() => void handleOpenFolder()}
-            className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm"
+            className="btn-wide w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm"
           >
             <FolderOpen className="w-4 h-4" />
             保存フォルダを開く

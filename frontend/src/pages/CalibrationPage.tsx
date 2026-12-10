@@ -68,6 +68,14 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   const [videoDrag, setVideoDrag] = useState(false);
   const [importDrag, setImportDrag] = useState(false);
   const [arucoSample, setArucoSample] = useState<{ dataUrl: string; grid: string; count: string } | null>(null);
+  const [videoPreview, setVideoPreview] = useState<{
+    url: string;
+    w: number;
+    h: number;
+    fps: number;
+    frames: number;
+    duration: number;
+  } | null>(null);
   const lastColabSubModeRef = useRef<"colab_ssh" | "colab_notebook">(
     colab.mode === "colab_notebook" ? "colab_notebook" : "colab_ssh"
   );
@@ -95,6 +103,35 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
       active = false;
     };
   }, [calibration.dictionary]);
+
+  useEffect(() => {
+    const raw = calibration.video.trim();
+    if (!raw) {
+      setVideoPreview(null);
+      return;
+    }
+    let cancelled = false;
+    waitForApi()
+      .then((api) => api.preview_video(raw))
+      .then((res) => {
+        if (!cancelled && res.ok && res.preview_url) {
+          setVideoPreview({
+            url: res.preview_url,
+            w: res.width || 0,
+            h: res.height || 0,
+            fps: res.fps || 0,
+            frames: res.frame_count || 0,
+            duration: res.duration_sec || 0,
+          });
+        } else if (!cancelled && !res.ok) {
+          setVideoPreview(null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [calibration.video]);
 
   useEffect(() => {
     return subscribeFileDrops((paths) => {
@@ -161,11 +198,22 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   const isColab = colab.mode !== "local";
 
   return (
-    <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[2fr_3fr] gap-4">
-      {/* Left Column (2): Video Drop + Persistent Log */}
+    <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[1fr_2fr] gap-4">
+      {/* Left Column (1): Video Drop + Persistent Log */}
       <div className="min-h-0 flex flex-col gap-4">
         {/* Video Drop & Path */}
-        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-3">
+        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5">
+          {videoPreview && (
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 tabular-nums px-1">
+              <span>
+                {videoPreview.w} × {videoPreview.h} px
+              </span>
+              <span>
+                {videoPreview.fps} fps / {videoPreview.frames.toLocaleString()}f ({videoPreview.duration}s)
+              </span>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => void handlePickVideo()}
@@ -181,21 +229,34 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               if (f?.path) onChangeCalibration({ video: f.path });
             }}
             className={[
-              "flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-2.5 px-4 text-center transition-all duration-150 cursor-pointer",
+              "btn-dropzone group flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden text-center transition-all duration-150 cursor-pointer",
               videoDrag
                 ? "border-blue-500 bg-blue-500/10"
                 : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
             ].join(" ")}
           >
-            <div className="w-11 h-11 rounded-2xl bg-blue-500/15 text-blue-600 flex items-center justify-center">
-              <Film className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-[14px] font-semibold text-slate-800">
-                動画ドラッグ＆ドロップ 及び クリックで選択
-              </div>
-              <div className="text-[12px] text-slate-500 mt-0.5">MP4 / AVI / MOV / MKV</div>
-            </div>
+            {videoPreview ? (
+              <img
+                src={videoPreview.url}
+                alt="選択中の動画プレビュー"
+                className="max-h-full max-w-full object-contain rounded-lg shadow-sm"
+              />
+            ) : (
+              <>
+                <div className="w-11 h-11 rounded-2xl bg-blue-500/15 group-hover:bg-blue-600/20 group-hover:scale-105 transition-transform duration-150 text-blue-600 flex items-center justify-center mb-2">
+                  <Film className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-[14px] font-semibold text-slate-800">
+                    動画ファイルを読み込む
+                  </div>
+                  <div className="text-[12px] text-slate-600 mt-1">
+                    ここにドラッグ＆ドロップするか、クリックして選択
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1">MP4 / AVI / MOV / MKV</div>
+                </div>
+              </>
+            )}
           </button>
 
           <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
@@ -523,7 +584,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 <button
                   type="button"
                   onClick={() => void onCancelCalibration()}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[13px] font-semibold shadow-sm transition-colors duration-150"
+                  className="btn-wide flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[13px] font-semibold shadow-sm"
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
                   解析を中断
@@ -532,7 +593,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 <button
                   type="button"
                   onClick={() => void onStartCalibration()}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm transition-all duration-150"
+                  className="btn-wide flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   解析開始
@@ -594,7 +655,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               <button
                 type="button"
                 onClick={() => void handlePickImport()}
-                className="text-[11px] font-semibold text-blue-700 hover:underline inline-flex items-center gap-1"
+                className="btn-inline text-[11px] font-semibold text-blue-700 inline-flex items-center gap-1"
               >
                 <Upload className="w-3 h-3" />
                 参照
@@ -612,7 +673,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               type="button"
               disabled={busy || !calibrationImport.trim()}
               onClick={() => void handleImport()}
-              className="w-full py-1.5 rounded-lg bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white disabled:opacity-45"
+              className="btn-wide w-full py-1.5 rounded-lg bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white disabled:opacity-45"
             >
               読込
             </button>

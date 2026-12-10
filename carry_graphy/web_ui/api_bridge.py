@@ -383,6 +383,47 @@ class CarryGraphyApi:
             "preview_url": preview_url,
         }
 
+    def preview_video(self, video_path_str: str) -> dict[str, Any]:
+        raw_path = video_path_str.strip()
+        if not raw_path:
+            return {"ok": False, "error": "動画パスが空です。"}
+        video_path = Path(raw_path)
+        if not video_path.is_file():
+            return {"ok": False, "error": f"動画ファイルが見つかりません: {video_path}"}
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            return {"ok": False, "error": f"動画を開けませんでした: {video_path}"}
+        try:
+            frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            ok, frame = cap.read()
+            if not ok or frame is None or frame.size == 0:
+                return {"ok": False, "error": "動画の最初のフレームを読み込めませんでした。"}
+            height, width = frame.shape[:2]
+            max_dim = max(width, height)
+            if max_dim > 720:
+                scale = 720.0 / float(max_dim)
+                thumb = cv2.resize(
+                    frame,
+                    (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+                    interpolation=cv2.INTER_AREA,
+                )
+            else:
+                thumb = frame
+            preview_url = self.image_server.set_image("video_preview", thumb, ext=".png")
+            duration_sec = (frame_count / fps) if (frame_count > 0 and fps > 0) else 0.0
+            return {
+                "ok": True,
+                "width": int(width),
+                "height": int(height),
+                "fps": round(fps, 2),
+                "frame_count": frame_count,
+                "duration_sec": round(duration_sec, 1),
+                "preview_url": preview_url,
+            }
+        finally:
+            cap.release()
+
     # ------------------------------------------------------------------
     # Colab Hybrid Execution Helpers
     # ------------------------------------------------------------------
@@ -535,9 +576,13 @@ class CarryGraphyApi:
 
         def _worker() -> None:
             try:
+                worker_env = os.environ.copy()
+                worker_env["PYTHONUTF8"] = "1"
+                worker_env["PYTHONIOENCODING"] = "utf-8"
                 proc = subprocess.Popen(
                     command,
                     cwd=APP_DIR,
+                    env=worker_env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,

@@ -5,7 +5,6 @@ export const MIN_ZOOM = 0.5;
 export const MAX_ZOOM = 30.0;
 const CRISP_SCALE_THRESHOLD = 2.5;
 const LOUPE_SIZE = 152;
-const LOUPE_RADIUS = 16;
 
 export function isQuadValid(pts: [number, number][]): boolean {
   if (pts.length !== 4) return false;
@@ -242,11 +241,17 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
 
     if (loupe && hoverRef.current.active) {
       const pad = 14;
-      const lx = v.width - LOUPE_SIZE - pad;
+      const hoverSx = v.panX + hoverRef.current.imgX * totalScale;
+      const hoverSy = v.panY + hoverRef.current.imgY * totalScale;
+      const nearTopRight = hoverSx > v.width - LOUPE_SIZE - 40 && hoverSy < LOUPE_SIZE + 40;
+      const lx = nearTopRight ? pad : v.width - LOUPE_SIZE - pad;
       const ly = pad;
-      const srcSize = LOUPE_RADIUS * 2;
-      const sx = hoverRef.current.imgX - LOUPE_RADIUS;
-      const sy = hoverRef.current.imgY - LOUPE_RADIUS;
+
+      const desiredLoupeScale = totalScale * 4.0;
+      const maxSrc = Math.max(3.0, Math.min(iw, ih, 240));
+      const srcSize = Math.max(3.0, Math.min(maxSrc, LOUPE_SIZE / Math.max(0.01, desiredLoupeScale)));
+      const sx = hoverRef.current.imgX - srcSize / 2;
+      const sy = hoverRef.current.imgY - srcSize / 2;
 
       ctx.save();
       ctx.beginPath();
@@ -268,6 +273,20 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       ctx.moveTo(lx, cy);
       ctx.lineTo(lx + LOUPE_SIZE, cy);
       ctx.stroke();
+
+      // Subtle magnification badge inside loupe
+      const effectiveMag = LOUPE_SIZE / srcSize;
+      const magLabel = `${effectiveMag >= 10 ? effectiveMag.toFixed(0) : effectiveMag.toFixed(1)}x`;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+      ctx.fillRect(lx, ly + LOUPE_SIZE - 20, LOUPE_SIZE, 20);
+      ctx.fillStyle = "#E2E8F0";
+      ctx.font = '600 10px "JetBrains Mono", "Cascadia Mono", monospace';
+      ctx.textAlign = "center";
+      ctx.fillText(
+        `${magLabel} (${hoverRef.current.imgX.toFixed(1)}, ${hoverRef.current.imgY.toFixed(1)})`,
+        lx + LOUPE_SIZE / 2,
+        ly + LOUPE_SIZE - 6
+      );
       ctx.restore();
 
       ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
@@ -561,6 +580,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       <canvas
         ref={canvasRef}
         tabIndex={0}
+        onContextMenu={(e) => e.preventDefault()}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
