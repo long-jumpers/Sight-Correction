@@ -1,0 +1,639 @@
+"""JavaScript ↔ Python RPC bridge for the PyWebView Carry-Graphy UI."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from ..core.board import board_pixel_size, generate_board_image, parse_board_spec, save_board_image
+from ..core.calibration import ARUCO_DICTIONARIES, build_worker_command, build_worker_config
+from ..core.calibration_io import (
+    CALIBRATION_FILE_EXTENSIONS,
+    distortion_from_metadata,
+    image_size_from_metadata,
+    load_calibration_file,
+    read_calibration_result,
+    rmse_quality,
+    write_calibration_summary,
+)
+from ..core.homography import (
+    HOMOGRAPHY_FILE_EXTENSIONS,
+    IMAGE_EXTENSIONS,
+    align_to_calibration_resolution,
+    align_to_reference_resolution,
+    build_metadata,
+    compute_homography,
+    format_matrix,
+    homography_bundle_path,
+    load_homography_file,
+    parse_plane_size,
+    read_image_color,
+    save_homography,
+    save_image_color,
+    warp_full_image_for_preview,
+)
+from ..core.settings import SettingsStore, get_section
+from ..paths import APP_DIR, DEFAULT_RESULTS_DIR
+from .image_server import ImageServer
+
+
+def _derive_homography_output_path(location: Path, *, is_file: bool = False) -> Path:
+    resolved = location.resolve()
+    calib_dir = resolved.parent if is_file else resolved
+    base_dir = calib_dir.parent if calib_dir.parent != calib_dir else calib_dir
+    return base_dir / "homography" / "homography_matrix.npy"
+
+
+def _serialize_calibration_data(data: dict[str, Any], source_path: str = "") -> dict[str, Any]:
+    rmse_val = data.get("rmse")
+    quality_code = rmse_quality(rmse_val)
+    quality_label, quality_tone = {
+        "good": ("良好", "success"),
+        "fair": ("標準", "info"),
+        "poor": ("誤差やや大", "warning"),
+    }.get(quality_code or "", ("未記録", "info"))
+    cm = np.asarray(data["camera_matrix"], dtype=np.float64)
+    dist = np.asarray(data["distortion"], dtype=np.float64).ravel()
+    return {
+        "width": int(data["width"]),
+        "height": int(data["height"]),
+        "rmse": float(rmse_val) if rmse_val is not None else None,
+        "rmse_quality_label": quality_label,
+        "rmse_quality_tone": quality_tone,
+        "camera_matrix": cm.tolist(),
+        "distortion": dist.tolist(),
+        "fx": float(cm[0, 0]),
+        "fy": float(cm[1, 1]),
+        "cx": float(cm[0, 2]),
+        "cy": float(cm[1, 2]),
+        "source_path": source_path or str(data.get("source_path", "")),
+    }
+
+
+class CarryGraphyApi:
+    """Exposed as ``window.pywebview.api`` inside PyWebView."""
+
+    def __init__(
+        self,
+        *,
+        settings_store: SettingsStore | None = None,
+        image_server: ImageServer | None = None,
+    ) -> None:
+        self.settings_store = settings_store or SettingsStore()
+        self.image_server = image_server or ImageServer()
+        self._window: Any = None
+
+        self._lock = threading.Lock()
+        self._calibration_process: subprocess.Popen[str] | None = None
+        self._calibration_cancelled = False
+
+        # Active workflow state
+        self._calibration_data: dict[str, Any] | None = None
+        self._image_path: Path | None = None
+        self._output_path: Path | None = None
+        self._camera_matrix: np.ndarray | None = None
+        self._distortion: np.ndarray | None = None
+        self._calibration_camera_matrix: np.ndarray | None = None
+        self._calibration_image_size: tuple[int, int] = (0, 0)
+        self._image_alignment: dict[str, object] = {}
+        self._undistorted_image: np.ndarray | None = None
+        self._image_width = 0
+        self._image_height = 0
+        self._warped_image: np.ndarray | None = None
+        self._directories: dict[str, str] = {}
+
+    def set_window(self, window: Any) -> None:
+        self._window = window
+
+    def _emit_event(self, event_name: str, detail: dict[str, Any]) -> None:
+        win = self._window
+        if win is None:
+            return
+        payload = json.dumps(detail, ensure_ascii=False)
+        js = f"window.dispatchEvent(new CustomEvent({json.dumps(event_name)}, {{ detail: {payload} }}));"
+        try:
+            win.evaluate_js(js)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # Settings & OS helpers
+    # ------------------------------------------------------------------
+
+    def get_initial_state(self) -> dict[str, Any]:
+        saved = self.settings_store.load()
+        cal_defaults = {
+            "video": "",
+            "output": str(DEFAULT_RESULTS_DIR / "calibration"),
+            "squares_x": "7",
+            "squares_y": "5",
+            "square_length": "30",
+            "marker_length": "22",
+            "dictionary": "DICT_4X4_50",
+            "top_n": "30",
+            "stride": "5",
+            "blur_threshold": "30",
+            "min_corners": "8",
+            "max_frames": "0",
+            "low_coverage": "0.40",
+        }
+        board_defaults = {
+            "dpi": "300",
+            "output": str(DEFAULT_RESULTS_DIR / "charuco_board.png"),
+        }
+        hom_defaults = {
+            "image": "",
+            "width": "",
+            "height": "",
+            "output": str(DEFAULT_RESULTS_DIR / "homography" / "homography_matrix.npy"),
+        }
+        saved_cal = get_section(saved, "calibration")
+        saved_board = get_section(saved, "board")
+        saved_hom = get_section(saved, "homography")
+        self._directories = {
+            str(k): str(v) for k, v in get_section(saved, "directories").items() if isinstance(v, str)
+        }
+        return {
+            "ok": True,
+            "calibration": {k: str(saved_cal.get(k, v)) for k, v in cal_defaults.items()},
+            "board": {k: str(saved_board.get(k, v)) for k, v in board_defaults.items()},
+            "homography": {k: str(saved_hom.get(k, v)) for k, v in hom_defaults.items()},
+            "calibration_import": str(saved.get("calibration_import", "")),
+            "homography_import": str(saved.get("homography_import", "")),
+            "resolution_choice": str(saved.get("resolution_choice", "calibration")),
+            "loupe_enabled": bool(saved.get("loupe_enabled", True)),
+            "advanced_calibration_open": bool(saved.get("advanced_calibration_open", False)),
+            "dictionaries": list(ARUCO_DICTIONARIES),
+            "directories": dict(self._directories),
+        }
+
+    def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            existing = self.settings_store.load()
+            data = {
+                "calibration": dict(payload.get("calibration", {})),
+                "board": dict(payload.get("board", {})),
+                "homography": dict(payload.get("homography", {})),
+                "calibration_import": str(payload.get("calibration_import", "")),
+                "homography_import": str(payload.get("homography_import", "")),
+                "resolution_choice": str(payload.get("resolution_choice", "calibration")),
+                "loupe_enabled": bool(payload.get("loupe_enabled", True)),
+                "advanced_calibration_open": bool(payload.get("advanced_calibration_open", False)),
+                "directories": dict(self._directories),
+            }
+            if isinstance(existing.get("geometry"), str):
+                data["geometry"] = existing["geometry"]
+            self.settings_store.save(data)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def pick_file(self, kind: str, initial_dir: str = "", default_name: str = "") -> dict[str, Any]:
+        if self._window is None:
+            return {"ok": False, "error": "ウィンドウが初期化されていません。"}
+        try:
+            import webview
+
+            file_dialog_enum = getattr(webview, "FileDialog", None)
+            dlg_open = getattr(file_dialog_enum, "OPEN", getattr(webview, "OPEN_DIALOG", 10))
+            dlg_folder = getattr(file_dialog_enum, "FOLDER", getattr(webview, "FOLDER_DIALOG", 20))
+            dlg_save = getattr(file_dialog_enum, "SAVE", getattr(webview, "SAVE_DIALOG", 30))
+
+            start_dir = initial_dir or self._directories.get(kind, "")
+            if start_dir and not Path(start_dir).exists():
+                start_dir = str(Path(start_dir).parent) if Path(start_dir).parent.exists() else ""
+
+            if kind == "folder":
+                result = self._window.create_file_dialog(dlg_folder, directory=start_dir)
+            elif kind in {"save_board", "save_homography", "save_warped"}:
+                file_types = {
+                    "save_board": ("PNG 画像 (*.png)",),
+                    "save_homography": ("NumPy ファイル (*.npy)",),
+                    "save_warped": ("PNG 画像 (*.png)", "JPEG 画像 (*.jpg;*.jpeg)"),
+                }[kind]
+                result = self._window.create_file_dialog(
+                    dlg_save,
+                    directory=start_dir,
+                    save_filename=default_name or "output",
+                    file_types=file_types,
+                )
+            else:
+                filters = {
+                    "video": ("動画ファイル (*.mp4;*.avi;*.mov;*.mkv;*.m4v)", "すべてのファイル (*.*)"),
+                    "image": ("画像ファイル (*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff)", "すべてのファイル (*.*)"),
+                    "calibration_file": ("キャリブレーション結果 (*.npz;*.npy)", "すべてのファイル (*.*)"),
+                    "homography_file": ("ホモグラフィ行列 (*.npy;*.npz)", "すべてのファイル (*.*)"),
+                }.get(kind, ("すべてのファイル (*.*)",))
+                result = self._window.create_file_dialog(
+                    dlg_open,
+                    directory=start_dir,
+                    allow_multiple=False,
+                    file_types=filters,
+                )
+
+            if not result:
+                return {"ok": True, "cancelled": True, "path": ""}
+            selected = str(result[0] if isinstance(result, (list, tuple)) else result)
+            if selected:
+                self._directories[kind] = str(Path(selected) if kind == "folder" else Path(selected).parent)
+            return {"ok": True, "cancelled": False, "path": selected}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def open_folder(self, path_str: str) -> dict[str, Any]:
+        target = Path(path_str)
+        if target.is_file():
+            target = target.parent
+        if not target.exists() and target.parent.exists():
+            target = target.parent
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(str(target))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(target)])
+            else:
+                subprocess.Popen(["xdg-open", str(target)])
+            return {"ok": True}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------
+    # Step 1: ChArUco Board
+    # ------------------------------------------------------------------
+
+    def generate_board(self, values: dict[str, Any]) -> dict[str, Any]:
+        try:
+            spec = parse_board_spec({
+                "squares_x": str(values.get("squares_x", "")),
+                "squares_y": str(values.get("squares_y", "")),
+                "square_length": str(values.get("square_length", "")),
+                "marker_length": str(values.get("marker_length", "")),
+                "dictionary": str(values.get("dictionary", "DICT_4X4_50")),
+                "dpi": str(values.get("dpi", "300")),
+            })
+            output_raw = str(values.get("output", "")).strip()
+            if not output_raw:
+                return {"ok": False, "error": "出力 PNG のパスを指定してください。"}
+            output_path = Path(output_raw)
+            if output_path.suffix.lower() != ".png":
+                output_path = output_path.with_suffix(".png")
+            width_px, height_px = board_pixel_size(spec)
+            image = save_board_image(spec, output_path)
+            preview_url = self.image_server.set_image("board", image, ext=".png")
+            return {
+                "ok": True,
+                "output_path": str(output_path),
+                "width_px": width_px,
+                "height_px": height_px,
+                "preview_url": preview_url,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------
+    # Step 2: Calibration
+    # ------------------------------------------------------------------
+
+    def start_calibration(self, values: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._calibration_process is not None and self._calibration_process.poll() is None:
+                return {"ok": False, "error": "すでにキャリブレーション解析を実行中です。"}
+            self._calibration_cancelled = False
+
+        video_raw = str(values.get("video", "")).strip()
+        output_raw = str(values.get("output", "")).strip()
+        if not video_raw:
+            return {"ok": False, "error": "キャリブレーション用の動画ファイルを選択してください。"}
+        video_path = Path(video_raw)
+        if not video_path.is_file():
+            return {"ok": False, "error": f"動画ファイルが見つかりません: {video_path}"}
+        if not output_raw:
+            return {"ok": False, "error": "結果の保存フォルダを指定してください。"}
+
+        try:
+            config = build_worker_config({
+                "video": str(video_path),
+                "output": output_raw,
+                "squares_x": int(str(values.get("squares_x", "7"))),
+                "squares_y": int(str(values.get("squares_y", "5"))),
+                "square_length": float(str(values.get("square_length", "30"))),
+                "marker_length": float(str(values.get("marker_length", "22"))),
+                "dictionary": str(values.get("dictionary", "DICT_4X4_50")),
+                "top_n": int(str(values.get("top_n", "30"))),
+                "stride": int(str(values.get("stride", "5"))),
+                "blur_threshold": float(str(values.get("blur_threshold", "30"))),
+                "min_corners": int(str(values.get("min_corners", "8"))),
+                "max_frames": int(str(values.get("max_frames", "0"))),
+                "low_coverage": float(str(values.get("low_coverage", "0.40"))),
+            })
+        except ValueError as exc:
+            return {"ok": False, "error": f"設定値の形式が正しくありません: {exc}"}
+
+        command = build_worker_command(config)
+        output_dir = Path(output_raw)
+
+        def _worker() -> None:
+            try:
+                proc = subprocess.Popen(
+                    command,
+                    cwd=APP_DIR,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+                with self._lock:
+                    self._calibration_process = proc
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    line = raw_line.rstrip("\r\n")
+                    if line.startswith("PROGRESS "):
+                        try:
+                            progress = json.loads(line[len("PROGRESS "):])
+                        except json.JSONDecodeError:
+                            self._emit_event("pywebview:calibration", {"type": "log", "line": line})
+                        else:
+                            self._emit_event("pywebview:calibration", {"type": "progress", "progress": progress})
+                    elif line:
+                        self._emit_event("pywebview:calibration", {"type": "log", "line": line})
+                return_code = proc.wait()
+                with self._lock:
+                    cancelled = self._calibration_cancelled
+                    self._calibration_cancelled = False
+                    self._calibration_process = None
+                if cancelled:
+                    self._emit_event("pywebview:calibration", {"type": "cancelled"})
+                    return
+                if return_code != 0:
+                    self._emit_event(
+                        "pywebview:calibration",
+                        {"type": "error", "error": f"解析が失敗しました（終了コード {return_code}）。ログを確認してください。"},
+                    )
+                    return
+
+                data = read_calibration_result(output_dir)
+                summary_path = write_calibration_summary(output_dir, data)
+                self._calibration_data = data
+                suggested_hom = str(_derive_homography_output_path(output_dir, is_file=False))
+                self._emit_event(
+                    "pywebview:calibration",
+                    {
+                        "type": "done",
+                        "calibration": _serialize_calibration_data(data, str(output_dir / "calibration.npz")),
+                        "summary_path": str(summary_path),
+                        "suggested_homography_output": suggested_hom,
+                    },
+                )
+            except Exception as exc:
+                with self._lock:
+                    cancelled = self._calibration_cancelled
+                    self._calibration_cancelled = False
+                    self._calibration_process = None
+                if cancelled:
+                    self._emit_event("pywebview:calibration", {"type": "cancelled"})
+                else:
+                    self._emit_event("pywebview:calibration", {"type": "error", "error": str(exc)})
+
+        threading.Thread(target=_worker, daemon=True, name="CalibrationRunner").start()
+        return {"ok": True}
+
+    def cancel_calibration(self) -> dict[str, Any]:
+        with self._lock:
+            proc = self._calibration_process
+            if proc is None or proc.poll() is not None:
+                return {"ok": True, "cancelled": False}
+            self._calibration_cancelled = True
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        except Exception:
+            pass
+        return {"ok": True, "cancelled": True}
+
+    def import_calibration(self, path_str: str) -> dict[str, Any]:
+        path = Path(path_str.strip())
+        if not path_str.strip():
+            return {"ok": False, "error": "キャリブレーション結果ファイル（.npz / .npy）を選択してください。"}
+        if not path.is_file():
+            return {"ok": False, "error": f"ファイルが見つかりません: {path}"}
+        try:
+            data = load_calibration_file(path)
+            self._calibration_data = data
+            suggested_hom = str(_derive_homography_output_path(path, is_file=True))
+            return {
+                "ok": True,
+                "calibration": _serialize_calibration_data(data, str(path)),
+                "suggested_homography_output": suggested_hom,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------
+    # Step 3 & 4: Homography Preparation & Point Selection
+    # ------------------------------------------------------------------
+
+    def prepare_homography_image(
+        self,
+        image_path_str: str,
+        resolution_mode: str | None = None,
+    ) -> dict[str, Any]:
+        if self._calibration_data is None:
+            return {"ok": False, "error": "先にキャリブレーションを実行するか、既存データを読み込んでください。"}
+        img_raw = image_path_str.strip()
+        if not img_raw:
+            return {"ok": False, "error": "基準画像を選択してください。"}
+        img_path = Path(img_raw)
+        if not img_path.is_file():
+            return {"ok": False, "error": f"基準画像が見つかりません: {img_path}"}
+        if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
+            return {"ok": False, "error": f"対応していない画像形式です: {img_path.suffix}"}
+
+        image = read_image_color(img_path)
+        if image is None or image.size == 0:
+            return {"ok": False, "error": f"画像を読み込めませんでした: {img_path}"}
+
+        height, width = image.shape[:2]
+        cal_w = int(self._calibration_data["width"])
+        cal_h = int(self._calibration_data["height"])
+        cal_camera_matrix = np.asarray(self._calibration_data["camera_matrix"], dtype=np.float64)
+        distortion = np.asarray(self._calibration_data["distortion"], dtype=np.float64)
+
+        if (width, height) != (cal_w, cal_h):
+            if resolution_mode is None:
+                return {
+                    "ok": True,
+                    "needs_resolution_choice": True,
+                    "image_size": [width, height],
+                    "calibration_size": [cal_w, cal_h],
+                }
+            if resolution_mode == "calibration":
+                image, camera_matrix, alignment = align_to_calibration_resolution(
+                    image, cal_camera_matrix, (width, height), (cal_w, cal_h)
+                )
+            elif resolution_mode == "reference":
+                image, camera_matrix, alignment = align_to_reference_resolution(
+                    image, cal_camera_matrix, (width, height), (cal_w, cal_h)
+                )
+            else:
+                return {"ok": False, "error": f"不明な解像度調整モードです: {resolution_mode}"}
+        else:
+            camera_matrix = cal_camera_matrix.copy()
+            alignment = {"mode": "same_resolution"}
+
+        undistorted = cv2.undistort(image, camera_matrix, distortion)
+        out_h, out_w = undistorted.shape[:2]
+
+        self._image_path = img_path
+        self._camera_matrix = camera_matrix
+        self._distortion = distortion
+        self._calibration_camera_matrix = cal_camera_matrix
+        self._calibration_image_size = (cal_w, cal_h)
+        self._image_alignment = alignment
+        self._undistorted_image = undistorted
+        self._image_width = out_w
+        self._image_height = out_h
+
+        image_url = self.image_server.set_image("undistorted", undistorted, ext=".png")
+        return {
+            "ok": True,
+            "needs_resolution_choice": False,
+            "width": out_w,
+            "height": out_h,
+            "image_url": image_url,
+            "alignment": alignment,
+        }
+
+    def import_homography(self, path_str: str) -> dict[str, Any]:
+        path = Path(path_str.strip())
+        if not path_str.strip():
+            return {"ok": False, "error": "ホモグラフィ行列ファイル（.npy / .npz）を選択してください。"}
+        if not path.is_file():
+            return {"ok": False, "error": f"ファイルが見つかりません: {path}"}
+        if path.suffix.lower() not in HOMOGRAPHY_FILE_EXTENSIONS:
+            return {"ok": False, "error": ".npy または .npz ファイルを選択してください。"}
+        try:
+            matrix, has_meta = load_homography_file(path)
+            self._output_path = path
+            self._warped_image = None
+            txt_path = path.with_suffix(".txt")
+            bundle_path = homography_bundle_path(path)
+            return {
+                "ok": True,
+                "loaded": True,
+                "has_embedded_metadata": bool(has_meta),
+                "matrix": matrix.tolist(),
+                "matrix_text": format_matrix(matrix),
+                "output_path": str(path),
+                "txt_path": str(txt_path),
+                "txt_exists": txt_path.is_file(),
+                "bundle_path": str(bundle_path),
+                "bundle_exists": bundle_path.is_file(),
+                "warped_preview_url": "",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def compute_and_save_homography(
+        self,
+        points: list[list[float]],
+        width_text: str,
+        height_text: str,
+        output_path_str: str,
+    ) -> dict[str, Any]:
+        if (
+            self._undistorted_image is None
+            or self._image_path is None
+            or self._camera_matrix is None
+            or self._distortion is None
+            or self._calibration_camera_matrix is None
+        ):
+            return {"ok": False, "error": "基準画像が準備されていません。Step 3 へ戻ってください。"}
+
+        out_raw = output_path_str.strip()
+        if not out_raw:
+            return {"ok": False, "error": "ホモグラフィ行列の出力先（.npy）を指定してください。"}
+        output_path = Path(out_raw)
+        if output_path.suffix.lower() != ".npy":
+            output_path = output_path.with_suffix(".npy")
+
+        try:
+            width_m, height_m = parse_plane_size(str(width_text), str(height_text))
+            pts = [(float(p[0]), float(p[1])) for p in points]
+            matrix, source, destination = compute_homography(pts, width_m, height_m)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+        metadata = build_metadata(
+            image_size=(self._image_width, self._image_height),
+            image_path=self._image_path,
+            camera_matrix=self._camera_matrix,
+            calibration_camera_matrix=self._calibration_camera_matrix,
+            calibration_image_size=self._calibration_image_size,
+            image_alignment=self._image_alignment,
+            distortion=self._distortion,
+            source=source,
+            destination=destination,
+            width_m=width_m,
+            height_m=height_m,
+        )
+        try:
+            txt_path = save_homography(output_path, matrix, metadata)
+        except OSError as exc:
+            return {"ok": False, "error": f"保存に失敗しました: {exc}"}
+
+        self._output_path = output_path
+        warped = warp_full_image_for_preview(self._undistorted_image, pts, width_m, height_m)
+        self._warped_image = warped
+        warped_url = self.image_server.set_image("warped", warped, ext=".png") if warped is not None else ""
+        bundle_path = homography_bundle_path(output_path)
+
+        return {
+            "ok": True,
+            "loaded": False,
+            "has_embedded_metadata": True,
+            "matrix": matrix.tolist(),
+            "matrix_text": format_matrix(matrix),
+            "output_path": str(output_path),
+            "txt_path": str(txt_path),
+            "txt_exists": txt_path.is_file(),
+            "bundle_path": str(bundle_path),
+            "bundle_exists": bundle_path.is_file(),
+            "warped_preview_url": warped_url,
+        }
+
+    def save_warped_image(self, target_path_str: str = "") -> dict[str, Any]:
+        if self._warped_image is None:
+            return {"ok": False, "error": "保存可能な変換後プレビュー画像がありません。"}
+        target_raw = target_path_str.strip()
+        if not target_raw:
+            default_dir = str(self._output_path.parent) if self._output_path is not None else ""
+            picked = self.pick_file("save_warped", initial_dir=default_dir, default_name="homography_warped.png")
+            if not picked.get("ok"):
+                return picked
+            if picked.get("cancelled"):
+                return {"ok": True, "cancelled": True, "path": ""}
+            target_raw = str(picked.get("path", ""))
+        if not target_raw:
+            return {"ok": True, "cancelled": True, "path": ""}
+        try:
+            saved = save_image_color(Path(target_raw), self._warped_image)
+            return {"ok": True, "cancelled": False, "path": str(saved)}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def shutdown(self) -> None:
+        self.cancel_calibration()
+        self.image_server.stop()

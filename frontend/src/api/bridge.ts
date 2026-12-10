@@ -1,0 +1,191 @@
+export interface CalibrationForm {
+  video: string;
+  output: string;
+  squares_x: string;
+  squares_y: string;
+  square_length: string;
+  marker_length: string;
+  dictionary: string;
+  top_n: string;
+  stride: string;
+  blur_threshold: string;
+  min_corners: string;
+  max_frames: string;
+  low_coverage: string;
+}
+
+export interface BoardForm {
+  dpi: string;
+  output: string;
+}
+
+export interface HomographyForm {
+  image: string;
+  width: string;
+  height: string;
+  output: string;
+}
+
+export interface CalibrationResult {
+  width: number;
+  height: number;
+  rmse: number | null;
+  rmse_quality_label: string;
+  rmse_quality_tone: "success" | "info" | "warning" | "danger";
+  camera_matrix: number[][];
+  distortion: number[];
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  source_path: string;
+}
+
+export interface HomographyCompletion {
+  loaded: boolean;
+  has_embedded_metadata: boolean;
+  matrix: number[][];
+  matrix_text: string;
+  output_path: string;
+  txt_path: string;
+  txt_exists: boolean;
+  bundle_path: string;
+  bundle_exists: boolean;
+  warped_preview_url: string;
+}
+
+export interface InitialStateResponse {
+  ok: boolean;
+  error?: string;
+  calibration: CalibrationForm;
+  board: BoardForm;
+  homography: HomographyForm;
+  calibration_import: string;
+  homography_import: string;
+  resolution_choice: string;
+  loupe_enabled: boolean;
+  advanced_calibration_open: boolean;
+  dictionaries: string[];
+  directories: Record<string, string>;
+}
+
+export interface CalibrationEvent {
+  type: "progress" | "log" | "done" | "cancelled" | "error";
+  progress?: {
+    stage?: string;
+    overall?: number | null;
+    phase?: number | null;
+    detail?: string;
+    indeterminate?: boolean;
+  };
+  line?: string;
+  calibration?: CalibrationResult;
+  summary_path?: string;
+  suggested_homography_output?: string;
+  error?: string;
+}
+
+type PyWebViewApi = {
+  get_initial_state: () => Promise<InitialStateResponse>;
+  save_settings: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  pick_file: (
+    kind: string,
+    initial_dir?: string,
+    default_name?: string
+  ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
+  open_folder: (path_str: string) => Promise<{ ok: boolean; error?: string }>;
+  generate_board: (values: Record<string, string>) => Promise<{
+    ok: boolean;
+    error?: string;
+    output_path?: string;
+    width_px?: number;
+    height_px?: number;
+    preview_url?: string;
+  }>;
+  start_calibration: (values: Record<string, string>) => Promise<{ ok: boolean; error?: string }>;
+  cancel_calibration: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
+  import_calibration: (path_str: string) => Promise<{
+    ok: boolean;
+    error?: string;
+    calibration?: CalibrationResult;
+    suggested_homography_output?: string;
+  }>;
+  prepare_homography_image: (
+    image_path_str: string,
+    resolution_mode?: string | null
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    needs_resolution_choice?: boolean;
+    image_size?: [number, number];
+    calibration_size?: [number, number];
+    width?: number;
+    height?: number;
+    image_url?: string;
+    alignment?: Record<string, unknown>;
+  }>;
+  import_homography: (path_str: string) => Promise<{ ok: boolean; error?: string } & Partial<HomographyCompletion>>;
+  compute_and_save_homography: (
+    points: [number, number][],
+    width_text: string,
+    height_text: string,
+    output_path_str: string
+  ) => Promise<{ ok: boolean; error?: string } & Partial<HomographyCompletion>>;
+  save_warped_image: (
+    target_path_str?: string
+  ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
+};
+
+declare global {
+  interface Window {
+    pywebview?: {
+      api?: PyWebViewApi;
+    };
+  }
+}
+
+export async function waitForApi(): Promise<PyWebViewApi> {
+  if (window.pywebview?.api) {
+    return window.pywebview.api;
+  }
+  return new Promise<PyWebViewApi>((resolve, reject) => {
+    const timeout = window.setTimeout(() => {
+      if (window.pywebview?.api) {
+        resolve(window.pywebview.api);
+      } else {
+        reject(new Error("PyWebView API ブリッジに接続できませんでした。"));
+      }
+    }, 5000);
+
+    const onReady = () => {
+      if (window.pywebview?.api) {
+        window.clearTimeout(timeout);
+        window.removeEventListener("pywebviewready", onReady);
+        resolve(window.pywebview.api);
+      }
+    };
+    window.addEventListener("pywebviewready", onReady);
+  });
+}
+
+export function subscribeCalibrationEvents(handler: (ev: CalibrationEvent) => void): () => void {
+  const listener = (e: Event) => {
+    const custom = e as CustomEvent<CalibrationEvent>;
+    if (custom.detail) {
+      handler(custom.detail);
+    }
+  };
+  window.addEventListener("pywebview:calibration", listener);
+  return () => window.removeEventListener("pywebview:calibration", listener);
+}
+
+export function subscribeFileDrops(handler: (paths: string[]) => void): () => void {
+  const listener = (e: Event) => {
+    const custom = e as CustomEvent<{ paths?: string[] }>;
+    if (custom.detail?.paths?.length) {
+      handler(custom.detail.paths);
+    }
+  };
+  window.addEventListener("pywebview:files-dropped", listener);
+  return () => window.removeEventListener("pywebview:files-dropped", listener);
+}

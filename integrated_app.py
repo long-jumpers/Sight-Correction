@@ -10,6 +10,7 @@ The implementation lives in the :mod:`carry_graphy` package:
 
 from __future__ import annotations
 
+import os
 import sys
 
 from carry_graphy.core.calibration import (
@@ -29,6 +30,15 @@ from carry_graphy.paths import APP_DIR, DEFAULT_RESULTS_DIR
 
 
 def main() -> None:
+    use_tk = "--tk" in sys.argv or os.environ.get("CARRY_GRAPHY_UI", "").strip().lower() == "tk"
+    if not use_tk:
+        try:
+            from carry_graphy.web_ui.app import main as _web_main
+
+            _web_main(dev_server=("--dev" in sys.argv), debug=("--debug" in sys.argv))
+            return
+        except ImportError:
+            pass
     from carry_graphy.ui.app import main as _ui_main
 
     _ui_main()
