@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -63,16 +65,91 @@ def _emit_calibration_progress(
     })
 
 
-def _calibration_analyze_frame_quality(frame: np.ndarray) -> float:
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+def _enable_opencl_safe() -> None:
+    try:
+        if hasattr(cv2, "ocl") and cv2.ocl.haveOpenCL():
+            cv2.ocl.setUseOpenCL(True)
+    except Exception:
+        pass
+
+
+def _build_charuco_board(
+    dictionary_name: str,
+    squares_x: int,
+    squares_y: int,
+    square_length: float,
+    marker_length: float,
+) -> tuple[Any, Any]:
+    if not hasattr(cv2, "aruco"):
+        raise RuntimeError("OpenCV ArUco module is missing; install opencv-contrib-python")
+    dictionary_id = getattr(cv2.aruco, dictionary_name, None)
+    if dictionary_id is None:
+        raise ValueError(f"Unknown ArUco dictionary: {dictionary_name}")
+    aruco = cv2.aruco
+    dictionary = aruco.getPredefinedDictionary(dictionary_id)
+    if hasattr(aruco, "CharucoBoard"):
+        board = aruco.CharucoBoard((squares_x, squares_y), square_length, marker_length, dictionary)
+    else:
+        board = aruco.CharucoBoard_create(squares_x, squares_y, square_length, marker_length, dictionary)
+    return dictionary, board
+
+
+def _create_detectors(dictionary: Any, board: Any) -> tuple[Any, Any | None]:
+    charuco_detector = cv2.aruco.CharucoDetector(board)
+    aruco_detector = cv2.aruco.ArucoDetector(dictionary) if hasattr(cv2.aruco, "ArucoDetector") else None
+    return charuco_detector, aruco_detector
+
+
+def _open_video_capture(video_path: Path) -> cv2.VideoCapture:
+    cap: cv2.VideoCapture | None = None
+    try:
+        if hasattr(cv2, "CAP_FFMPEG") and hasattr(cv2, "CAP_PROP_HW_ACCELERATION") and hasattr(cv2, "VIDEO_ACCELERATION_ANY"):
+            cap = cv2.VideoCapture(
+                str(video_path),
+                cv2.CAP_FFMPEG,
+                [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY],
+            )
+            if cap is not None and cap.isOpened():
+                return cap
+            if cap is not None:
+                cap.release()
+    except Exception:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Could not open video: {video_path}")
+    return cap
+
+
+def _calibration_analyze_frame_quality(frame_or_gray: np.ndarray) -> float:
+    gray = cv2.cvtColor(frame_or_gray, cv2.COLOR_BGR2GRAY) if frame_or_gray.ndim == 3 else frame_or_gray
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
 def _calibration_detect_charuco(
-    frame: np.ndarray, board: Any, min_corners: int
+    frame_or_gray: np.ndarray,
+    detector: Any,
+    min_corners: int,
+    aruco_detector: Any | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | None:
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    detector = cv2.aruco.CharucoDetector(board)
+    gray = cv2.cvtColor(frame_or_gray, cv2.COLOR_BGR2GRAY) if frame_or_gray.ndim == 3 else frame_or_gray
+    if aruco_detector is not None:
+        height, width = gray.shape[:2]
+        max_dim = max(height, width)
+        if max_dim > 1080:
+            scale = 1080.0 / float(max_dim)
+            small_gray = cv2.resize(
+                gray,
+                (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+            _, ids, _ = aruco_detector.detectMarkers(small_gray)
+            if ids is None or len(ids) == 0:
+                return None
     charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
     if charuco_corners is None or charuco_ids is None or len(charuco_ids) < min_corners:
         return None
@@ -105,10 +182,103 @@ def _calibration_frame_score(sharpness: float, coverage: float, boundary_fractio
     return coverage + 0.15 * sharp_term + 0.10 * boundary_fraction
 
 
+def _evaluate_frame(
+    frame: np.ndarray,
+    frame_index: int,
+    charuco_detector: Any,
+    aruco_detector: Any | None,
+    blur_threshold: float,
+    min_corners: int,
+    boundary_fraction: float,
+) -> tuple[_CalibrationCandidate | None, tuple[int, int]]:
+    height, width = frame.shape[:2]
+    image_size = (width, height)
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+    sharpness = _calibration_analyze_frame_quality(gray)
+    if sharpness < blur_threshold:
+        return None, image_size
+    detected = _calibration_detect_charuco(gray, charuco_detector, min_corners, aruco_detector)
+    if detected is None:
+        return None, image_size
+    corners, ids = detected
+    coverage, boundary_count, boundary_share = _calibration_spatial_coverage(
+        corners, image_size, boundary_fraction
+    )
+    candidate = _CalibrationCandidate(
+        frame_index,
+        sharpness,
+        coverage,
+        boundary_count,
+        boundary_share,
+        _calibration_frame_score(sharpness, coverage, boundary_share),
+        corners,
+        ids,
+    )
+    return candidate, image_size
+
+
+def _scan_video_chunk(
+    video_path_str: str,
+    dictionary_name: str,
+    squares_x: int,
+    squares_y: int,
+    square_length: float,
+    marker_length: float,
+    start_frame: int,
+    end_frame: int,
+    stride: int,
+    blur_threshold: float,
+    min_corners: int,
+    boundary_fraction: float,
+) -> tuple[list[_CalibrationCandidate], int, tuple[int, int] | None]:
+    _enable_opencl_safe()
+    dictionary, board = _build_charuco_board(
+        dictionary_name, squares_x, squares_y, square_length, marker_length
+    )
+    charuco_detector, aruco_detector = _create_detectors(dictionary, board)
+    cap = _open_video_capture(Path(video_path_str))
+    candidates: list[_CalibrationCandidate] = []
+    image_size: tuple[int, int] | None = None
+    processed = 0
+    try:
+        if start_frame > 0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+        current = start_frame
+        while current < end_frame:
+            if not cap.grab():
+                break
+            processed += 1
+            if current % stride == 0:
+                ok, frame = cap.retrieve()
+                if not ok or frame is None:
+                    break
+                candidate, image_size = _evaluate_frame(
+                    frame,
+                    current,
+                    charuco_detector,
+                    aruco_detector,
+                    blur_threshold,
+                    min_corners,
+                    boundary_fraction,
+                )
+                if candidate is not None:
+                    candidates.append(candidate)
+            current += 1
+    finally:
+        cap.release()
+    return candidates, processed, image_size
+
+
 def _calibration_collect_candidates(
     video_path: Path,
     board: Any,
     *,
+    dictionary: Any | None = None,
+    dictionary_name: str | None = None,
+    squares_x: int | None = None,
+    squares_y: int | None = None,
+    square_length: float | None = None,
+    marker_length: float | None = None,
     blur_threshold: float,
     min_corners: int,
     stride: int,
@@ -116,20 +286,95 @@ def _calibration_collect_candidates(
     boundary_fraction: float,
     progress_callback: CalibrationProgressCallback | None,
 ) -> tuple[list[_CalibrationCandidate], tuple[int, int]]:
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise RuntimeError(f"Could not open video: {video_path}")
-    candidates: list[_CalibrationCandidate] = []
-    frame_index = 0
-    image_size: tuple[int, int] | None = None
-    reported_percent = -1
-    last_reported = time.monotonic()
+    _enable_opencl_safe()
+    cap = _open_video_capture(video_path)
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     scan_total = min(frame_count, limit) if frame_count > 0 and limit > 0 else (limit or frame_count)
+    worker_count = min(max(1, os.cpu_count() or 1), 8)
+    can_parallel = (
+        scan_total >= 120
+        and worker_count > 1
+        and frame_count > 0
+        and dictionary_name is not None
+        and squares_x is not None
+        and squares_y is not None
+        and square_length is not None
+        and marker_length is not None
+    )
+
+    if can_parallel:
+        cap.release()
+        try:
+            num_chunks = min(worker_count * 4, max(worker_count, scan_total // 60))
+            chunk_size = max(1, math.ceil(scan_total / num_chunks))
+            ranges = [
+                (start, min(scan_total, start + chunk_size))
+                for start in range(0, scan_total, chunk_size)
+            ]
+            candidates: list[_CalibrationCandidate] = []
+            image_size: tuple[int, int] | None = None
+            processed_total = 0
+            with ProcessPoolExecutor(max_workers=worker_count) as executor:
+                futures = [
+                    executor.submit(
+                        _scan_video_chunk,
+                        str(video_path),
+                        dictionary_name,
+                        squares_x,
+                        squares_y,
+                        square_length,
+                        marker_length,
+                        start,
+                        end,
+                        stride,
+                        blur_threshold,
+                        min_corners,
+                        boundary_fraction,
+                    )
+                    for start, end in ranges
+                ]
+                for future in as_completed(futures):
+                    chunk_candidates, chunk_processed, chunk_image_size = future.result()
+                    candidates.extend(chunk_candidates)
+                    processed_total += chunk_processed
+                    if chunk_image_size is not None:
+                        image_size = chunk_image_size
+                    fraction = min(1.0, processed_total / scan_total) if scan_total > 0 else 0.0
+                    _emit_calibration_progress(
+                        progress_callback,
+                        "scan",
+                        98 * fraction,
+                        f"動画フレームを並列解析中: {processed_total:,} / {scan_total:,}",
+                        phase=100 * fraction,
+                    )
+            if image_size is not None:
+                candidates.sort(key=lambda item: item.frame_index)
+                _emit_calibration_progress(
+                    progress_callback,
+                    "scan",
+                    98,
+                    f"動画フレームの確認が完了しました: {processed_total:,} / {scan_total:,}",
+                    phase=100,
+                )
+                return candidates, image_size
+        except Exception:
+            pass
+        cap = _open_video_capture(video_path)
+
+    candidates = []
+    frame_index = 0
+    image_size = None
+    reported_percent = -1
+    last_reported = time.monotonic()
+    charuco_detector = cv2.aruco.CharucoDetector(board)
+    aruco_detector = (
+        cv2.aruco.ArucoDetector(dictionary)
+        if dictionary is not None and hasattr(cv2.aruco, "ArucoDetector")
+        else None
+    )
     try:
         while limit <= 0 or frame_index < limit:
-            ok, frame = cap.read()
-            if not ok:
+            if not cap.grab():
                 break
             current = frame_index
             frame_index += 1
@@ -153,28 +398,20 @@ def _calibration_collect_candidates(
                 last_reported = now
             if current % stride:
                 continue
-            height, width = frame.shape[:2]
-            image_size = (width, height)
-            sharpness = _calibration_analyze_frame_quality(frame)
-            if sharpness < blur_threshold:
-                continue
-            detected = _calibration_detect_charuco(frame, board, min_corners)
-            if detected is None:
-                continue
-            corners, ids = detected
-            coverage, boundary_count, boundary_share = _calibration_spatial_coverage(
-                corners, image_size, boundary_fraction
-            )
-            candidates.append(_CalibrationCandidate(
+            ok, frame = cap.retrieve()
+            if not ok or frame is None:
+                break
+            candidate, image_size = _evaluate_frame(
+                frame,
                 current,
-                sharpness,
-                coverage,
-                boundary_count,
-                boundary_share,
-                _calibration_frame_score(sharpness, coverage, boundary_share),
-                corners,
-                ids,
-            ))
+                charuco_detector,
+                aruco_detector,
+                blur_threshold,
+                min_corners,
+                boundary_fraction,
+            )
+            if candidate is not None:
+                candidates.append(candidate)
     finally:
         cap.release()
     if scan_total > 0:
@@ -226,25 +463,23 @@ def _calibration_run_solver(
 
 
 def run_calibration(config: dict[str, object], progress_callback: CalibrationProgressCallback) -> dict[str, object]:
-    if not hasattr(cv2, "aruco"):
-        raise RuntimeError("OpenCV ArUco module is missing; install opencv-contrib-python")
     dictionary_name = str(config["dictionary"])
-    dictionary_id = getattr(cv2.aruco, dictionary_name, None)
-    if dictionary_id is None:
-        raise ValueError(f"Unknown ArUco dictionary: {dictionary_name}")
-    aruco = cv2.aruco
-    dictionary = aruco.getPredefinedDictionary(dictionary_id)
     squares_x, squares_y = int(config["squares_x"]), int(config["squares_y"])
     square_length, marker_length = float(config["square_length"]), float(config["marker_length"])
-    if hasattr(aruco, "CharucoBoard"):
-        board = aruco.CharucoBoard((squares_x, squares_y), square_length, marker_length, dictionary)
-    else:
-        board = aruco.CharucoBoard_create(squares_x, squares_y, square_length, marker_length, dictionary)
+    dictionary, board = _build_charuco_board(
+        dictionary_name, squares_x, squares_y, square_length, marker_length
+    )
 
     _emit_calibration_progress(progress_callback, "prepare", 0, "動画情報を確認し、解析を準備しています")
     candidates, image_size = _calibration_collect_candidates(
         Path(str(config["video"])),
         board,
+        dictionary=dictionary,
+        dictionary_name=dictionary_name,
+        squares_x=squares_x,
+        squares_y=squares_y,
+        square_length=square_length,
+        marker_length=marker_length,
         blur_threshold=float(config["blur_threshold"]),
         min_corners=int(config["min_corners"]),
         stride=int(config["stride"]),

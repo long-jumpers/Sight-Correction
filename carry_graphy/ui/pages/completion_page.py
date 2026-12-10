@@ -7,12 +7,18 @@ import subprocess
 import sys
 import tkinter as tk
 from pathlib import Path
+from tkinter import filedialog
 from typing import TYPE_CHECKING
 
 import customtkinter as ctk
 import numpy as np
 
-from ...core.homography import format_matrix, warp_full_image_for_preview
+from ...core.homography import (
+    format_matrix,
+    homography_bundle_path,
+    save_image_color,
+    warp_full_image_for_preview,
+)
 from .. import theme as t
 from ..imaging import fit_image, to_photo
 from ..widgets import Card, StatTile, button, label
@@ -83,7 +89,7 @@ def build_completion_page(
             preview_card = Card(
                 scroll,
                 title="ホモグラフィ変換プレビュー",
-                description="選択した四隅の実寸比率に基づき、画像全体を正面視点へ透視変換したプレビューです（ファイル出力はされません）。",
+                description="選択した四隅の実寸比率に基づき、画像全体を正面視点へ透視変換したプレビューです。必要に応じてPNG画像として保存できます。",
             )
             preview_card.grid(row=current_row, column=0, sticky="ew", pady=(0, t.GAP))
             preview_card.body.columnconfigure(0, weight=1)
@@ -104,6 +110,16 @@ def build_completion_page(
 
                 img_lbl = tk.Label(box, image=photo, bg=t.SURFACE_ALT)
                 img_lbl.grid(row=0, column=0, padx=12, pady=12)
+
+            save_img_row = ctk.CTkFrame(preview_card.body, fg_color="transparent")
+            save_img_row.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+            button(
+                save_img_row,
+                "変換後画像を保存",
+                lambda img=warped, out_dir=app.output_path.parent: _save_warped_image(app, img, out_dir),
+                variant="soft",
+                size="sm",
+            ).pack(side="left")
 
             current_row += 1
 
@@ -129,6 +145,13 @@ def build_completion_page(
             files_card.body, "確認用テキスト (.txt)", str(txt_path),
             note="行列と変換条件・座標対応をテキストエディタで確認できます。",
         ).grid(row=1, column=0, sticky="ew")
+
+    bundle_path = homography_bundle_path(app.output_path)
+    if not loaded or bundle_path.is_file():
+        StatTile(
+            files_card.body, "他アプリ連携用 統合ファイル (.npz)", str(bundle_path),
+            note="行列・逆行列・カメラパラメータ・座標・メタ情報を 1 つの NPZ ファイルにまとめています。",
+        ).grid(row=2, column=0, sticky="ew", pady=(10, 0))
 
     # ---- Card 2: Matrix display -----------------------------------------
     matrix_card = Card(
@@ -171,6 +194,35 @@ def build_completion_page(
         primary=("保存フォルダを開く", lambda: _open_in_explorer(app, app.output_path.parent)),
         back=("←  ホモグラフィ設定へ戻る", app._build_homography_page),
         secondary=secondary,
+    )
+
+
+def _save_warped_image(app: IntegratedApp, warped: np.ndarray, default_dir: Path) -> None:
+    initial_dir = default_dir if default_dir.exists() else default_dir.parent
+    selected = filedialog.asksaveasfilename(
+        parent=app.root,
+        title="変換後画像を保存",
+        initialdir=str(initial_dir),
+        initialfile="homography_warped.png",
+        defaultextension=".png",
+        filetypes=[
+            ("PNG 画像", "*.png"),
+            ("JPEG 画像", "*.jpg;*.jpeg"),
+            ("すべてのファイル", "*.*"),
+        ],
+    )
+    if not selected:
+        return
+    target = Path(selected)
+    try:
+        save_image_color(target, warped)
+    except OSError as exc:
+        app.toast.show(str(exc), title="変換後画像を保存できませんでした", tone="warning")
+        return
+    app.toast.show(
+        f"{target.name} を保存しました",
+        title="変換後画像を保存しました",
+        tone="success",
     )
 
 

@@ -12,6 +12,12 @@ import numpy as np
 POINT_LABELS = ("左下", "右下", "右上", "左上")
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
 HOMOGRAPHY_FILE_EXTENSIONS = (".npy", ".npz")
+HOMOGRAPHY_BUNDLE_FILENAME = "homography_bundle.npz"
+
+
+def homography_bundle_path(output_path: Path) -> Path:
+    """Return the sibling unified NPZ bundle path for a homography output."""
+    return output_path.parent / HOMOGRAPHY_BUNDLE_FILENAME
 
 
 def read_image_color(path: Path) -> np.ndarray | None:
@@ -23,6 +29,17 @@ def read_image_color(path: Path) -> np.ndarray | None:
     if raw.size == 0:
         return None
     return cv2.imdecode(raw, cv2.IMREAD_COLOR)
+
+
+def save_image_color(path: Path, image: np.ndarray) -> Path:
+    """Write a BGR image to a path that may contain non-ASCII characters on Windows."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    suffix = path.suffix if path.suffix else ".png"
+    ok, encoded = cv2.imencode(suffix, image)
+    if not ok:
+        raise OSError(f"画像のエンコードに失敗しました: {path}")
+    encoded.tofile(str(path))
+    return path
 
 ALIGNMENT_LABELS = {
     "same_resolution": "キャリブレーション解像度と同一（調整なし）",
@@ -70,6 +87,12 @@ def load_homography_file(path: Path) -> tuple[np.ndarray, bool]:
             if matrix_key is None:
                 raise ValueError("NPZにホモグラフィ行列がありません。")
             matrix = np.asarray(archive[matrix_key], dtype=np.float64)
+            if "metadata_json" in archive.files:
+                raw_metadata = archive["metadata_json"]
+                metadata_text = str(raw_metadata.item() if raw_metadata.shape == () else raw_metadata.flat[0])
+                metadata = json.loads(metadata_text)
+                if isinstance(metadata, dict):
+                    has_embedded_metadata = True
     else:
         raise ValueError(".npy または .npz のホモグラフィ行列を選択してください。")
     if matrix.shape != (3, 3) or not np.isfinite(matrix).all():
@@ -194,7 +217,7 @@ def build_metadata(
 
 
 def save_homography(output_path: Path, matrix: np.ndarray, metadata: dict[str, Any]) -> Path:
-    """Write the packaged NPY and the readable TXT. Returns the TXT path."""
+    """Write the packaged NPY, readable TXT, and unified NPZ bundle. Returns the TXT path."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     metadata_text = json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
     record_dtype = np.dtype([
@@ -207,6 +230,28 @@ def save_homography(output_path: Path, matrix: np.ndarray, metadata: dict[str, A
     np.save(output_path, packaged, allow_pickle=False)
     text_path = output_path.with_suffix(".txt")
     text_path.write_text(format_homography_summary(matrix, metadata), encoding="utf-8")
+
+    matrix_f64 = np.asarray(matrix, dtype=np.float64)
+    if abs(float(np.linalg.det(matrix_f64))) > 1e-12:
+        matrix_inv = np.linalg.inv(matrix_f64)
+    else:
+        matrix_inv = np.full((3, 3), np.nan, dtype=np.float64)
+
+    bundle_path = homography_bundle_path(output_path)
+    np.savez(
+        bundle_path,
+        homography_matrix=matrix_f64,
+        homography_matrix_inv=np.asarray(matrix_inv, dtype=np.float64),
+        image_points_undistorted_px=np.asarray(metadata["image_points_undistorted_px"], dtype=np.float64),
+        plane_points_m=np.asarray(metadata["plane_points_m"], dtype=np.float64),
+        plane_size_m=np.asarray([metadata["plane_width_m"], metadata["plane_height_m"]], dtype=np.float64),
+        image_size=np.asarray(metadata["image_size"], dtype=np.int32),
+        camera_matrix=np.asarray(metadata["camera_matrix"], dtype=np.float64),
+        calibration_camera_matrix=np.asarray(metadata["calibration_camera_matrix"], dtype=np.float64),
+        distortion_coefficients=np.asarray(metadata["distortion_coefficients_k1_k2_p1_p2_k3"], dtype=np.float64).ravel(),
+        calibration_image_size=np.asarray(metadata["calibration_image_size"], dtype=np.int32),
+        metadata_json=np.asarray(metadata_text, dtype=str),
+    )
     return text_path
 
 

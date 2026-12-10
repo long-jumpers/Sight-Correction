@@ -384,7 +384,7 @@ def save_homography_action(app: IntegratedApp, width_m: float, height_m: float) 
     app.save_settings()
     app._build_completion_page(matrix)
     app.toast.show(
-        f"{app.output_path.name} と .txt を保存しました",
+        f"{app.output_path.name}・.txt・homography_bundle.npz を保存しました",
         title="ホモグラフィ行列を保存しました",
         tone="success",
     )
