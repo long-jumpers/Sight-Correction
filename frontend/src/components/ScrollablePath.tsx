@@ -88,12 +88,23 @@ export const ScrollablePathInput: React.FC<ScrollablePathInputProps> = ({
     e.preventDefault();
     setDragging(true);
     const rect = track.getBoundingClientRect();
+    const trackW = Math.max(1, rect.width);
+    const thumbW = (metrics.widthPct / 100) * trackW;
+    const thumbLeft = (metrics.leftPct / 100) * trackW;
+    const maxThumbLeft = Math.max(1, trackW - thumbW);
+    const clickX = e.clientX - rect.left;
+    const clickedThumb = clickX >= thumbLeft && clickX <= thumbLeft + thumbW;
+    const grabOffset = clickedThumb ? clickX - thumbLeft : thumbW / 2;
+
     const updateFromClientX = (clientX: number) => {
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const nextThumbLeft = Math.max(0, Math.min(maxThumbLeft, clientX - rect.left - grabOffset));
+      const ratio = nextThumbLeft / maxThumbLeft;
       el.scrollLeft = ratio * (el.scrollWidth - el.clientWidth);
       syncMetrics();
     };
-    updateFromClientX(e.clientX);
+    if (!clickedThumb) {
+      updateFromClientX(e.clientX);
+    }
     const onMove = (ev: MouseEvent) => updateFromClientX(ev.clientX);
     const onUp = () => {
       setDragging(false);
@@ -131,12 +142,12 @@ export const ScrollablePathInput: React.FC<ScrollablePathInputProps> = ({
           ref={trackRef}
           onMouseDown={handleTrackMouseDown}
           title="ドラッグまたはクリックで横スクロール"
-          className={`absolute left-1 right-1 bottom-[1px] h-[2.5px] rounded-full cursor-pointer transition-opacity duration-150 ${
+          className={`absolute left-1 right-1 bottom-0 h-[8px] flex items-end pb-[1px] cursor-pointer transition-opacity duration-150 ${
             dragging ? "opacity-100" : "opacity-0 group-hover:opacity-100"
           }`}
         >
           <div
-            className="h-full rounded-full bg-slate-500/50 hover:bg-blue-500/80 transition-colors duration-100"
+            className="h-[2.5px] rounded-full bg-slate-500/50 hover:bg-blue-500/80 transition-colors duration-100"
             style={{
               width: `${metrics.widthPct}%`,
               marginLeft: `${metrics.leftPct}%`,
