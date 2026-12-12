@@ -1,23 +1,28 @@
-# キャリブレーション・ホモグラフィ統合アプリ
+# Carry-Graphy（キャリブレーション・ホモグラフィ統合アプリ）
 
-カメラキャリブレーションからホモグラフィ行列の作成までをひとつのウィンドウで行うデスクトップアプリです。既存のキャリブレーションデータを読み込めば、分析を省略してホモグラフィへ進めます。
+カメラキャリブレーションからホモグラフィ行列の作成までをひとつのウィンドウで行うデスクトップアプリです。  
+UI は **PyWebView + React / TypeScript**（ライト・グラスモーフィズム）で構成されており、ローカル並列解析に加えて **Google Colab ハイブリッド実行（SSH直結 / ノートブック）** にも対応しています。既存のキャリブレーションデータを読み込めば、解析を省略してホモグラフィ作成へ進めます。
+
+---
 
 ## セットアップ
 
-Python 3.10以降とTkinterが必要です。以下のコマンドはプロジェクトフォルダーで実行してください。OSごとに統合アプリ用の仮想環境を作成し、依存パッケージをインストールします。別のOSで作成した `.venv` は使い回さないでください。
+Python 3.10 以降が必要です。ビルド済みのフロントエンド（`frontend/dist/`）を同梱しているため、**通常の実行に Node.js は不要**です。  
+OS ごとに仮想環境を作成し、依存パッケージをインストールしてください（別 OS で作成した `.venv` は使い回さないでください）。
 
 ### Windows（PowerShell / コマンドプロンプト）
 
-Pythonのインストール時に、Tkinter（Tcl/Tk）とPATHへの追加を有効にしてください。`start_gui.bat` をダブルクリックすると、仮想環境の作成と依存パッケージのインストールから起動まで自動で行えます。
+Python インストール時に **「Add python.exe to PATH」** を有効にしてください（Windows 10 / 11 標準の WebView2 ランタイムを使用します）。  
+`start_gui.bat` をダブルクリックすると、仮想環境 `.venv` の作成・依存パッケージ導入から GUI 起動まで自動で行います。
 
-手動でセットアップする場合は、次を実行します。
+手動でセットアップする場合は、プロジェクトフォルダーで以下を実行します。
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-`python` が見つからず `py` が使える場合は、最初のコマンドを `py -3 -m venv .venv` に置き換えてください。`start_gui.bat` を使う場合は、`python` がPATHから実行できる必要があります。
+`python` が見つからず `py` が使える場合は、最初のコマンドを `py -3 -m venv .venv` に置き換えてください。
 
 ### macOS / Linux
 
@@ -26,58 +31,107 @@ python3 -m venv .venv
 ./.venv/bin/python -m pip install -r requirements.txt
 ```
 
-Linuxでは、PythonのTkinterパッケージが別途必要な場合があります（Ubuntu系では `python3-tk`）。
+---
 
 ## 起動
 
-Windows（PowerShell / コマンドプロンプト）:
+- **Windows（簡単起動）**: `start_gui.bat` をダブルクリック（コンソールを表示せず GUI のみ起動）
+- **Windows（コマンド実行・エラー確認用）**:
+  ```powershell
+  .\.venv\Scripts\python.exe integrated_app.py
+  ```
+- **macOS / Linux**:
+  ```bash
+  ./.venv/bin/python integrated_app.py
+  ```
 
-```powershell
-.\.venv\Scripts\python.exe integrated_app.py
-```
+どちらの手順も仮想環境の Python を直接指定するため、仮想環境の有効化（activate）は不要です。
 
-macOS / Linux:
-
-```bash
-./.venv/bin/python integrated_app.py
-```
-
-どちらの手順も仮想環境のPythonを直接指定するため、仮想環境の有効化（activate）は不要です。
-
-Windowsでは `start_gui.bat` をダブルクリックしても起動できます。初回は `.venv` の作成と依存パッケージのインストールを自動で行い、以降はコンソールを出さずにGUIだけを起動します。エラーの詳細を確認する場合は、上記の手動コマンドで起動してください。
-
-`cv2` が見つからない場合は、起動に使ったPython環境にOpenCVが入っていません。セットアップと起動で同じ仮想環境のPythonを使ってください。
+---
 
 ## 操作の流れ
 
-画面左側のサイドバーで現在のステップと完了状況を確認できます。完了済みのステップはクリックしていつでも戻れます。また、入力した設定値や最後に選んだフォルダは自動で記憶され、次回起動時に復元されます。
+上部フェーズバーで **4 つのメイン工程** の進行状況を確認・移動できます。入力値や直前のパスは自動で記憶され、次回起動時に復元されます。  
+ChArUco ボードを作成したい場合は、ヘッダー右端の **「ボード作成」** ボタンからいつでもサブモーダルを開けます。
 
-1. **ボード作成（任意）**: 最初の画面では、必要ならChArUcoボード画像を作成します。ボード作成は任意です。マス数・長さ・辞書は後のキャリブレーション設定にも引き継がれます。
-2. **キャリブレーション**: 動画を解析するか、既存データを読み込むか選びます。動画やNPZ/NPYファイルは入力欄へ直接ドラッグ＆ドロップできます。既存データを使う場合は「既存のカメラ行列ファイル」にNPYまたはNPZをドロップするか［参照］から選択します。統合アプリが出力するNPZには `camera_matrix`、`distortion_coefficients`、`image_size`、`rmse` が含まれ、NPZ単体で読み込めます。これらが不足する旧形式NPZや、カメラ行列だけのNPYは、従来どおり対応JSONが必要です。
-3. **動画解析の実行**: 動画を解析する場合は、ChArUcoボードを撮影した動画を指定して［キャリブレーションを開始］を押します。完了するとトースト通知とともに結果を引き継いでホモグラフィ設定画面に進みます。
-4. **ホモグラフィ設定**: 基準画像と平面の実寸（幅・高さ）を指定して四隅の選択へ進むか、既存のホモグラフィNPY/NPZを読み込んで完了画面へ進めます。統合アプリが出力するNPYには `homography_matrix`（3×3浮動小数点行列）と `metadata_json`（設定情報を格納した文字列）が含まれ、単体で完結します。従来の3×3行列だけのNPYと、`homography_matrix`、`homography`、`H`、`matrix` のいずれかのキーを含むNPZ（または行列配列を1つだけ含むNPZ）も読み込めます。
-5. **解像度の基準選択**: 基準画像とキャリブレーション時の解像度が異なる場合は、どちらの解像度を座標基準にするかカードで選択します。基準画像をキャリブレーション解像度へリサイズする方法と、カメラ行列を基準画像解像度へスケーリングする方法があります。後者は同じカメラ・画角で解像度だけを変更した画像を前提とします。
-6. **四隅の選択とドラッグ微調整**: 四隅は「左下 → 右下 → 右上 → 左上」の順にクリックします。**一度打った点はドラッグ＆ドロップで何度でも位置を微調整できます。** カーソル周辺を拡大表示する「拡大ルーペ」で精密に位置合わせでき、ホイールまたは拡大・縮小ボタンで最大30倍までズーム（高倍率時はピクセル境界がくっきり見える表示へ自動切替）、右ボタンドラッグ（または `Space`＋ドラッグ／中央ボタンドラッグ）で画像を移動、`Ctrl+Z` で1点戻せます。
+### 1. カメラキャリブレーション
+- **動画の読み込み**: 左上のエリアへ動画をドラッグ＆ドロップ（またはクリック選択）すると、先頭フレームのプレビューと解像度・FPS・フレーム数が表示されます。
+- **詳細設定**: ArUco 辞書を選ぶと実際のマーカー見本（ID=0）が表示されます。`stride`・`top_n`・`blur_threshold`・`min_corners`・`low_coverage` はスライダーまたは数値入力で調整できます。
+- **実行方式の切替（ローカル / Colab）**:
+  - **ローカル**: マルチプロセス並列スキャンと `grab()` 間引きデコードで高速に解析します。
+  - **Colab**: **「Colab設定」** から **SSH直結（CLI）** または **ノートブック（`colab/launch_colab_server.ipynb`）** を設定し、クラウド上の CPU / T4 / L4 / A100 等で解析できます。
+- **解析実行・中断・ログ**: **「解析開始」** で実行し、実行中は **「解析を中断」** ボタンで即座に停止できます。左下の **ログ** は明示的に「クリア」を押すまで保持されます。
+- **既存データの読み込み**: 右下の「既存データ」から保存済み `.npz` / `.npy` を読み込んで次へ進めます。キャリブレーション完了・読込時に、ホモグラフィ出力先は自動で同階層の `homography/homography_matrix.npy` に設定されます（後から変更可能）。
+
+### 2. ホモグラフィ設定
+- 適用中のキャリブレーション情報（解像度・再投影誤差 RMSE 評価：良好 `< 1.5 px` / 標準 `< 2.0 px` / 誤差やや大 `>= 2.0 px`・焦点距離・主点）を確認できます。
+- 左エリアへ基準画像をドラッグ＆ドロップ（またはクリック選択）するとサムネイルが表示されます。
+- 基準画像とキャリブレーションの解像度が異なる場合は、どちらの解像度に合わせるかインラインで選択できます。
+- 平面の実寸（幅・高さ m）と出力先 `.npy` を指定して次へ進むか、既存のホモグラフィ `.npy` / `.npz` を読み込んで完了画面へ進めます。
+
+### 3. 四隅の選択
+- 四隅を **「左下 → 右下 → 右上 → 左上」** の順に左クリックして指定します。
+- **右クリック＋ドラッグ** で拡大画像を移動できます（頂点ドラッグ移動や、選択中頂点の矢印キー `1px` / `Shift+矢印 0.1px` 微調整にも対応）。
+- ホイールまたは上部ボタンで **最大 30 倍** までズームでき、高倍率時はピクセル境界が鮮明に表示されます。
+- **拡大ルーペ** はメインキャンバスの倍率に連動してさらに細かく拡大表示され、カーソルが右上に近づくと自動で左上へ退避します。
+
+### 4. 行列出力（完了）
+- **ホモグラフィ変換プレビュー**: 選択した四隅の実寸比率に基づいて画像全体を正面視点へ変換したプレビューを表示します。**「変換後画像を保存」** から PNG / JPEG として保存できます。
+- **変換行列 H（3 × 3）**: ワンクリックでコピーできます。
+- **出力ファイル**: 保存フォルダをエクスプローラーで開けます。
+
+---
+
+## 出力ファイル仕様
+
+既定ではプロジェクト直下の `統合結果/` フォルダーに保存されます（画面から変更可能）。
+
+- **ChArUco ボード（サブツール）**
+  - `charuco_board.png`（既定 300 dpi。印刷時は「用紙サイズに合わせる」をオフにして 100% で印刷してください）
+- **キャリブレーション結果**
+  - `calibration/calibration.npz`: `camera_matrix`, `distortion_coefficients`, `image_size`, `rmse`
+  - `calibration/calibration_summary.txt`: 解像度・RMSE・カメラ行列・歪み定数の確認用テキスト
+- **ホモグラフィ結果**
+  - `homography/homography_matrix.npy`: `homography_matrix`（3×3）と `metadata_json` を内包した NumPy ファイル
+  - `homography/homography_matrix.txt`: 行列・変換条件・座標対応・カメラ情報の確認用テキスト
+  - `homography/homography_bundle.npz`: 他アプリ連携用の統合 NPZ アーカイブ（`homography_matrix`, `homography_matrix_inv`, `image_points_undistorted_px`, `plane_points_m`, `plane_size_m`, `image_size`, `camera_matrix`, `calibration_camera_matrix`, `distortion_coefficients`, `calibration_image_size`, `metadata_json`）
+
+---
 
 ## ファイル構成
 
-- `start_gui.bat`: Windows 用ワンクリック起動スクリプト（初回は `.venv` 作成と依存パッケージ導入を自動実行）
-- `integrated_app.py`: アプリのエントリーポイント（GUI起動および `--calibration-worker` サブプロセス実行）
-- `carry_graphy/core/`: 解析・計算・入出力ロジック（GUI非依存）
-  - `calibration.py`: ChArUco 動画キャリブレーションエンジン
-  - `calibration_io.py`: キャリブレーション NPZ/NPY/JSON の読込・検証・TXT出力
+- `start_gui.bat`: Windows 用ワンクリック起動スクリプト（初回は `.venv` 作成と依存導入を自動実行）
+- `integrated_app.py`: エントリーポイント（PyWebView GUI 起動および `--calibration-worker` サブプロセス実行）
+- `requirements.txt`: ローカル実行用の依存パッケージ（`numpy`, `opencv-contrib-python`, `pywebview`, `requests`）
+- `carry_graphy/core/`: UI 非依存の計算・入出力コア
+  - `calibration.py`: ChArUco 動画キャリブレーションエンジン（並列スキャン・2段階粗検出対応）
+  - `calibration_io.py`: キャリブレーション `.npz`/`.npy`/`.json` の読込・検証・RMSE 評価・TXT 出力
   - `board.py`: ChArUco ボード画像の生成・保存
-  - `homography.py`: 解像度合わせ・ホモグラフィ計算・メタデータ内包NPY/TXT出力
-  - `settings.py`: 設定値・使用フォルダ・ウィンドウサイズの自動保存
-- `carry_graphy/ui/`: CustomTkinter ベースのモダンUI
-  - `theme.py` / `widgets.py`: カラートークン・フォント・カード・D&D対応パス入力・トースト通知・サイドバー
-  - `point_canvas.py`: 四隅のドラッグ移動と拡大ルーペを備えた画像キャンバス
-  - `pages/`: 各ステップ画面（ボード作成 / キャリブレーション / ホモグラフィ設定 / 四隅選択 / 完了）
+  - `homography.py`: 解像度合わせ・ホモグラフィ計算・変換プレビュー・`.npy`/`.txt`/`homography_bundle.npz` 出力
+  - `settings.py`: 設定値・パス履歴の自動保存（`settings.json`）
+- `carry_graphy/web_ui/`: PyWebView ホスト & API ブリッジ
+  - `app.py`: ウィンドウ管理・ネイティブ D&D ハンドリング
+  - `api_bridge.py`: JS ↔ Python RPC ブリッジ
+  - `image_server.py`: 歪み補正画像・プレビュー配信用ローカル HTTP サーバー
+  - `colab_client.py` / `colab_cli_launcher.py`: Google Colab REST/SSE クライアントおよび SSH ポートフォワード管理
+- `frontend/`: React 18 + TypeScript + Vite + Tailwind CSS フロントエンド（`dist/` にビルド済みアセットを同梱）
+- `colab_server/`: Google Colab 上で動作する FastAPI キャリブレーションワーカー
+- `colab/launch_colab_server.ipynb`: Google Colab 手動接続用ノートブック
 
-ボード画像は既定で `統合結果/charuco_board.png` に保存されます。印刷時は「用紙サイズに合わせる」をオフにして、実際のサイズ（100%）で印刷してください。既定の解像度は300 dpiです。
+---
 
-その他の結果も既定で `統合結果` フォルダーに保存されます。キャリブレーション結果は `calibration/calibration.npz` と、解像度・再投影誤差・カメラマトリックス・歪み定数を記載した `calibration/calibration_summary.txt` です。NPZにはホモグラフィ計算に必要な値と再投影誤差を保存します。ホモグラフィ結果は行列と設定情報を内包した `homography_matrix.npy` と、行列・変換条件・座標対応・キャリブレーション情報を読める形で記載した `homography_matrix.txt` です。ホモグラフィ用JSONは出力しません。画面から保存先を変更できます。
+## 開発者向け（フロントエンドの再ビルド）
 
-ホモグラフィNPYには、選択した解像度の基準、適用倍率、処理に使ったカメラ行列、歪み定数、四隅の座標、平面サイズ、座標系を記録します。TXTにも内容を確認できる形で出力します。キャリブレーション時と基準画像の撮影範囲やカメラが異なる場合、解像度を合わせるだけでは正しい補正値になりません。
+UI（`frontend/src/`）を編集した場合のみ、Node.js 環境で以下を実行して `frontend/dist/` を更新します。
 
-キャリブレーションの解析エンジン、ChArUcoボード作成、ホモグラフィ作成は統合アプリ内で実行します。
+```powershell
+cd frontend
+npm install
+npm run build
+```
+
+開発サーバー（Vite HMR）と連携して起動する場合は、`npm run dev` を立ち上げた状態で以下を実行します。
+
+```powershell
+.\.venv\Scripts\python.exe integrated_app.py --dev
+```
