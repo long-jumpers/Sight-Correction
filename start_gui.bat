@@ -42,12 +42,12 @@ if "%NEED_VENV_CREATE%"=="1" (
 rem --- 2. Verify dependencies only when requirements changed or stamp is missing ---
 fc /b "requirements.txt" "%STAMP_FILE%" >nul 2>nul
 if errorlevel 1 (
-    "%VENV_PY%" -c "import tkinter, cv2, numpy, customtkinter, tkinterdnd2" >nul 2>nul
+    "%VENV_PY%" -c "import cv2, numpy, webview, requests" >nul 2>nul
     if errorlevel 1 (
         echo [setup] Missing packages detected. Installing requirements ...
         "%VENV_PY%" -m pip install -r requirements.txt
         if errorlevel 1 goto :fail
-        "%VENV_PY%" -c "import tkinter, cv2, numpy, customtkinter, tkinterdnd2"
+        "%VENV_PY%" -c "import cv2, numpy, webview, requests"
         if errorlevel 1 goto :fail
     )
     copy /y "requirements.txt" "%STAMP_FILE%" >nul 2>nul

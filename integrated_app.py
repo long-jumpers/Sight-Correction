@@ -4,13 +4,12 @@
 The implementation lives in the :mod:`carry_graphy` package:
 - ``carry_graphy.core``: calibration engine, ChArUco board generation,
   homography math/IO, and persistent settings.
-- ``carry_graphy.ui``: CustomTkinter interface, drag-and-drop, interactive
-  point canvas with magnifier loupe, and step pages.
+- ``carry_graphy.web_ui``: PyWebView host, JS API bridge, local image server,
+  and Google Colab hybrid launcher.
 """
 
 from __future__ import annotations
 
-import os
 import sys
 
 from carry_graphy.core.calibration import (
@@ -30,32 +29,14 @@ from carry_graphy.paths import APP_DIR, DEFAULT_RESULTS_DIR
 
 
 def main() -> None:
-    use_tk = "--tk" in sys.argv or os.environ.get("CARRY_GRAPHY_UI", "").strip().lower() == "tk"
-    if not use_tk:
-        try:
-            from carry_graphy.web_ui.app import main as _web_main
+    from carry_graphy.web_ui.app import main as _web_main
 
-            _web_main(dev_server=("--dev" in sys.argv), debug=("--debug" in sys.argv))
-            return
-        except ImportError:
-            pass
-    from carry_graphy.ui.app import main as _ui_main
-
-    _ui_main()
-
-
-def __getattr__(name: str):
-    if name == "IntegratedApp":
-        from carry_graphy.ui.app import IntegratedApp
-
-        return IntegratedApp
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    _web_main(dev_server=("--dev" in sys.argv), debug=("--debug" in sys.argv))
 
 
 __all__ = [
     "APP_DIR",
     "DEFAULT_RESULTS_DIR",
-    "IntegratedApp",
     "_CalibrationCandidate",
     "_calibration_analyze_frame_quality",
     "_calibration_collect_candidates",

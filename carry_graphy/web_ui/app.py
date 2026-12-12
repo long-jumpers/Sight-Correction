@@ -35,7 +35,6 @@ def _missing_dist_html() -> str:
     <pre>cd frontend
 npm install
 npm run build</pre>
-    <p>従来の Tkinter UI で起動する場合は <code>python integrated_app.py --tk</code> を実行してください。</p>
   </div>
 </body>
 </html>"""
