@@ -1,12 +1,15 @@
 import React, { useState } from "react";
 import { FolderOpen, X } from "lucide-react";
 import { BoardForm, CalibrationForm, waitForApi } from "../api/bridge";
+import { NumericParamInput } from "./NumericParamInput";
 import { ScrollablePathInput } from "./ScrollablePath";
 
 interface BoardModalProps {
   open: boolean;
   calibration: CalibrationForm;
+  fallbackCalibration: CalibrationForm;
   board: BoardForm;
+  fallbackBoard: BoardForm;
   dictionaries: string[];
   onChangeCalibration: (patch: Partial<CalibrationForm>) => void;
   onChangeBoard: (patch: Partial<BoardForm>) => void;
@@ -17,7 +20,9 @@ interface BoardModalProps {
 export const BoardModal: React.FC<BoardModalProps> = ({
   open,
   calibration,
+  fallbackCalibration,
   board,
+  fallbackBoard,
   dictionaries,
   onChangeCalibration,
   onChangeBoard,
@@ -96,37 +101,37 @@ export const BoardModal: React.FC<BoardModalProps> = ({
           <div className="grid grid-cols-2 gap-4">
             <label className="text-[12px] font-medium text-slate-700">
               横のマス数
-              <input
-                type="text"
+              <NumericParamInput
                 value={calibration.squares_x}
-                onChange={(e) => onChangeCalibration({ squares_x: e.target.value })}
+                fallbackValue={fallbackCalibration.squares_x}
+                onValueChange={(nextValue) => onChangeCalibration({ squares_x: nextValue })}
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
             </label>
             <label className="text-[12px] font-medium text-slate-700">
               縦のマス数
-              <input
-                type="text"
+              <NumericParamInput
                 value={calibration.squares_y}
-                onChange={(e) => onChangeCalibration({ squares_y: e.target.value })}
+                fallbackValue={fallbackCalibration.squares_y}
+                onValueChange={(nextValue) => onChangeCalibration({ squares_y: nextValue })}
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
             </label>
             <label className="text-[12px] font-medium text-slate-700">
               マス一辺の長さ (mm)
-              <input
-                type="text"
+              <NumericParamInput
                 value={calibration.square_length}
-                onChange={(e) => onChangeCalibration({ square_length: e.target.value })}
+                fallbackValue={fallbackCalibration.square_length}
+                onValueChange={(nextValue) => onChangeCalibration({ square_length: nextValue })}
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
             </label>
             <label className="text-[12px] font-medium text-slate-700">
               マーカー一辺の長さ (mm)
-              <input
-                type="text"
+              <NumericParamInput
                 value={calibration.marker_length}
-                onChange={(e) => onChangeCalibration({ marker_length: e.target.value })}
+                fallbackValue={fallbackCalibration.marker_length}
+                onValueChange={(nextValue) => onChangeCalibration({ marker_length: nextValue })}
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
             </label>
@@ -146,10 +151,10 @@ export const BoardModal: React.FC<BoardModalProps> = ({
             </label>
             <label className="text-[12px] font-medium text-slate-700">
               解像度 (DPI)
-              <input
-                type="text"
+              <NumericParamInput
                 value={board.dpi}
-                onChange={(e) => onChangeBoard({ dpi: e.target.value })}
+                fallbackValue={fallbackBoard.dpi}
+                onValueChange={(nextValue) => onChangeBoard({ dpi: nextValue })}
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
             </label>
@@ -166,9 +171,9 @@ export const BoardModal: React.FC<BoardModalProps> = ({
               <button
                 type="button"
                 onClick={() => void handlePickOutput()}
-                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/75 hover:bg-white text-[12px] font-medium text-slate-800 border border-white/80"
+                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
               >
-                <FolderOpen className="w-3.5 h-3.5" />
+                <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
                 参照
               </button>
             </div>

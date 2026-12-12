@@ -11,6 +11,7 @@ import {
 } from "./api/bridge";
 import { BoardModal } from "./components/BoardModal";
 import { ColabSettingsModal } from "./components/ColabSettingsModal";
+import { isValidNumericString } from "./components/NumericParamInput";
 import { PhaseDef, PhaseHeader } from "./components/PhaseHeader";
 import { ToastContainer, ToastItem } from "./components/Toast";
 import { CalibrationPage, LogEntry } from "./pages/CalibrationPage";
@@ -43,6 +44,35 @@ const DEFAULT_CALIBRATION: CalibrationForm = {
 
 const DEFAULT_BOARD: BoardForm = { dpi: "300", output: "" };
 const DEFAULT_HOMOGRAPHY: HomographyForm = { image: "", width: "", height: "", output: "" };
+
+const CALIBRATION_NUMERIC_KEYS = [
+  "squares_x",
+  "squares_y",
+  "square_length",
+  "marker_length",
+  "top_n",
+  "stride",
+  "blur_threshold",
+  "min_corners",
+  "max_frames",
+  "low_coverage",
+] as const;
+
+const BOARD_NUMERIC_KEYS = ["dpi"] as const;
+const HOMOGRAPHY_NUMERIC_KEYS = ["width", "height"] as const;
+
+function sanitizeNumericFields<T extends object, K extends keyof T>(
+  current: T,
+  fallback: T,
+  keys: readonly K[]
+): T {
+  const next = { ...current };
+  for (const key of keys) {
+    const raw = String(next[key] ?? "").trim();
+    next[key] = (isValidNumericString(raw) ? raw : fallback[key]) as T[K];
+  }
+  return next;
+}
 const DEFAULT_COLAB: ColabForm = {
   mode: "local",
   runtime: "T4",
@@ -65,6 +95,11 @@ export const App: React.FC = () => {
   const [calibration, setCalibration] = useState<CalibrationForm>(DEFAULT_CALIBRATION);
   const [board, setBoard] = useState<BoardForm>(DEFAULT_BOARD);
   const [homography, setHomography] = useState<HomographyForm>(DEFAULT_HOMOGRAPHY);
+  const [lastValidCalibration, setLastValidCalibration] =
+    useState<CalibrationForm>(DEFAULT_CALIBRATION);
+  const [lastValidBoard, setLastValidBoard] = useState<BoardForm>(DEFAULT_BOARD);
+  const [lastValidHomography, setLastValidHomography] =
+    useState<HomographyForm>(DEFAULT_HOMOGRAPHY);
   const [colab, setColab] = useState<ColabForm>(DEFAULT_COLAB);
   const [colabRuntimes, setColabRuntimes] = useState<string[]>(["CPU", "T4", "L4", "A100", "H100"]);
   const [calibrationImport, setCalibrationImport] = useState("");
@@ -121,9 +156,27 @@ export const App: React.FC = () => {
           setInitError(state.error || "初期設定の読み込みに失敗しました。");
           return;
         }
-        setCalibration(state.calibration);
-        setBoard(state.board);
-        setHomography(state.homography);
+        const initialCalibration = sanitizeNumericFields(
+          state.calibration,
+          DEFAULT_CALIBRATION,
+          CALIBRATION_NUMERIC_KEYS
+        );
+        const initialBoard = sanitizeNumericFields(
+          state.board,
+          DEFAULT_BOARD,
+          BOARD_NUMERIC_KEYS
+        );
+        const initialHomography = sanitizeNumericFields(
+          state.homography,
+          DEFAULT_HOMOGRAPHY,
+          HOMOGRAPHY_NUMERIC_KEYS
+        );
+        setCalibration(initialCalibration);
+        setLastValidCalibration(initialCalibration);
+        setBoard(initialBoard);
+        setLastValidBoard(initialBoard);
+        setHomography(initialHomography);
+        setLastValidHomography(initialHomography);
         if (state.colab) setColab(state.colab);
         if (state.colab_runtimes?.length) setColabRuntimes(state.colab_runtimes);
         setCalibrationImport(state.calibration_import);
@@ -192,16 +245,75 @@ export const App: React.FC = () => {
     });
   }, [appendLog, notify]);
 
+  const handleChangeCalibration = useCallback((patch: Partial<CalibrationForm>) => {
+    setCalibration((prev) => ({ ...prev, ...patch }));
+    const validPatch: Partial<CalibrationForm> = {};
+    let hasValid = false;
+    for (const key of CALIBRATION_NUMERIC_KEYS) {
+      const val = patch[key];
+      if (val !== undefined && isValidNumericString(val)) {
+        validPatch[key] = val.trim();
+        hasValid = true;
+      }
+    }
+    if (hasValid) {
+      setLastValidCalibration((prev) => ({ ...prev, ...validPatch }));
+    }
+  }, []);
+
+  const handleChangeBoard = useCallback((patch: Partial<BoardForm>) => {
+    setBoard((prev) => ({ ...prev, ...patch }));
+    const validPatch: Partial<BoardForm> = {};
+    let hasValid = false;
+    for (const key of BOARD_NUMERIC_KEYS) {
+      const val = patch[key];
+      if (val !== undefined && isValidNumericString(val)) {
+        validPatch[key] = val.trim();
+        hasValid = true;
+      }
+    }
+    if (hasValid) {
+      setLastValidBoard((prev) => ({ ...prev, ...validPatch }));
+    }
+  }, []);
+
+  const handleChangeHomography = useCallback((patch: Partial<HomographyForm>) => {
+    setHomography((prev) => ({ ...prev, ...patch }));
+    const validPatch: Partial<HomographyForm> = {};
+    let hasValid = false;
+    for (const key of HOMOGRAPHY_NUMERIC_KEYS) {
+      const val = patch[key];
+      if (val !== undefined && isValidNumericString(val)) {
+        validPatch[key] = val.trim();
+        hasValid = true;
+      }
+    }
+    if (hasValid) {
+      setLastValidHomography((prev) => ({ ...prev, ...validPatch }));
+    }
+  }, []);
+
   useEffect(() => {
     if (!ready) return;
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
+      const safeCalibration = sanitizeNumericFields(
+        calibration,
+        lastValidCalibration,
+        CALIBRATION_NUMERIC_KEYS
+      );
+      const safeBoard = sanitizeNumericFields(board, lastValidBoard, BOARD_NUMERIC_KEYS);
+      const safeHomography = sanitizeNumericFields(
+        homography,
+        lastValidHomography,
+        HOMOGRAPHY_NUMERIC_KEYS
+      );
       waitForApi()
         .then((api) =>
           api.save_settings({
-            calibration,
-            board,
-            homography,
+            calibration: safeCalibration,
+            board: safeBoard,
+            homography: safeHomography,
             colab,
             calibration_import: calibrationImport,
             homography_import: homographyImport,
@@ -217,6 +329,9 @@ export const App: React.FC = () => {
     calibration,
     board,
     homography,
+    lastValidCalibration,
+    lastValidBoard,
+    lastValidHomography,
     colab,
     calibrationImport,
     homographyImport,
@@ -294,6 +409,7 @@ export const App: React.FC = () => {
         {currentPhase === 0 && (
           <CalibrationPage
             calibration={calibration}
+            fallbackCalibration={lastValidCalibration}
             colab={colab}
             calibrationImport={calibrationImport}
             dictionaries={dictionaries}
@@ -302,7 +418,7 @@ export const App: React.FC = () => {
             progressDetail={progressDetail}
             logs={logs}
             hasCalibration={calResult !== null}
-            onChangeCalibration={(patch) => setCalibration((prev) => ({ ...prev, ...patch }))}
+            onChangeCalibration={handleChangeCalibration}
             onChangeColab={(patch) => setColab((prev) => ({ ...prev, ...patch }))}
             onChangeImport={setCalibrationImport}
             onOpenColabSettings={() => setColabModalOpen(true)}
@@ -329,9 +445,10 @@ export const App: React.FC = () => {
           <HomographyPage
             calibration={calResult}
             homography={homography}
+            fallbackHomography={lastValidHomography}
             homographyImport={homographyImport}
             resolutionChoice={resolutionChoice}
-            onChangeHomography={(patch) => setHomography((prev) => ({ ...prev, ...patch }))}
+            onChangeHomography={handleChangeHomography}
             onChangeImport={setHomographyImport}
             onChangeResolutionChoice={setResolutionChoice}
             onPreparedImage={(info) => {
@@ -383,10 +500,12 @@ export const App: React.FC = () => {
       <BoardModal
         open={boardModalOpen}
         calibration={calibration}
+        fallbackCalibration={lastValidCalibration}
         board={board}
+        fallbackBoard={lastValidBoard}
         dictionaries={dictionaries}
-        onChangeCalibration={(patch) => setCalibration((prev) => ({ ...prev, ...patch }))}
-        onChangeBoard={(patch) => setBoard((prev) => ({ ...prev, ...patch }))}
+        onChangeCalibration={handleChangeCalibration}
+        onChangeBoard={handleChangeBoard}
         onNotify={notify}
         onClose={() => setBoardModalOpen(false)}
       />

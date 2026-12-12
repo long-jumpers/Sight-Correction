@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Copy, Film, FolderOpen, Play, Settings2, Square, Trash2, Upload } from "lucide-react";
+import { Copy, Film, FolderOpen, Play, Settings2, Square, Trash2 } from "lucide-react";
 import {
   CalibrationForm,
   CalibrationResult,
@@ -7,6 +7,7 @@ import {
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
+import { isValidNumericString, NumericParamInput } from "../components/NumericParamInput";
 import { ScrollablePathInput } from "../components/ScrollablePath";
 
 export interface LogEntry {
@@ -18,6 +19,7 @@ export interface LogEntry {
 
 interface CalibrationPageProps {
   calibration: CalibrationForm;
+  fallbackCalibration: CalibrationForm;
   colab: ColabForm;
   calibrationImport: string;
   dictionaries: string[];
@@ -47,6 +49,7 @@ const CAL_EXTS = [".npz", ".npy"];
 
 export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   calibration,
+  fallbackCalibration,
   colab,
   calibrationImport,
   dictionaries,
@@ -189,9 +192,16 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
     }
   };
 
-  const clampNum = (val: string, min: number, max: number, isFloat = false) => {
-    const n = Number(val);
-    if (!Number.isFinite(n)) return min;
+  const clampNum = (
+    val: string,
+    fallback: string,
+    min: number,
+    max: number,
+    isFloat = false
+  ) => {
+    const raw = isValidNumericString(val) ? val.trim() : fallback.trim();
+    const n = Number(raw);
+    if (!raw || !Number.isFinite(n)) return min;
     const clamped = Math.max(min, Math.min(max, n));
     return isFloat ? clamped : Math.round(clamped);
   };
@@ -403,37 +413,37 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
             <div className="flex-1 min-w-[230px] grid grid-cols-4 gap-2">
               <label className="text-[11px] font-medium text-slate-600">
                 横マス
-                <input
-                  type="text"
+                <NumericParamInput
                   value={calibration.squares_x}
-                  onChange={(e) => onChangeCalibration({ squares_x: e.target.value })}
+                  fallbackValue={fallbackCalibration.squares_x}
+                  onValueChange={(nextValue) => onChangeCalibration({ squares_x: nextValue })}
                   className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
                 />
               </label>
               <label className="text-[11px] font-medium text-slate-600">
                 縦マス
-                <input
-                  type="text"
+                <NumericParamInput
                   value={calibration.squares_y}
-                  onChange={(e) => onChangeCalibration({ squares_y: e.target.value })}
+                  fallbackValue={fallbackCalibration.squares_y}
+                  onValueChange={(nextValue) => onChangeCalibration({ squares_y: nextValue })}
                   className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
                 />
               </label>
               <label className="text-[11px] font-medium text-slate-600">
                 マス(mm)
-                <input
-                  type="text"
+                <NumericParamInput
                   value={calibration.square_length}
-                  onChange={(e) => onChangeCalibration({ square_length: e.target.value })}
+                  fallbackValue={fallbackCalibration.square_length}
+                  onValueChange={(nextValue) => onChangeCalibration({ square_length: nextValue })}
                   className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
                 />
               </label>
               <label className="text-[11px] font-medium text-slate-600">
                 ﾏｰｶｰ(mm)
-                <input
-                  type="text"
+                <NumericParamInput
                   value={calibration.marker_length}
-                  onChange={(e) => onChangeCalibration({ marker_length: e.target.value })}
+                  fallbackValue={fallbackCalibration.marker_length}
+                  onValueChange={(nextValue) => onChangeCalibration({ marker_length: nextValue })}
                   className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
                 />
               </label>
@@ -486,7 +496,13 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 },
               ] as const
             ).map((item) => {
-              const numVal = clampNum(calibration[item.key], item.min, item.max, item.isFloat);
+              const numVal = clampNum(
+                calibration[item.key],
+                fallbackCalibration[item.key],
+                item.min,
+                item.max,
+                item.isFloat
+              );
               return (
                 <div
                   key={item.key}
@@ -504,10 +520,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                     onChange={(e) => onChangeCalibration({ [item.key]: e.target.value })}
                     className="glass-slider w-full"
                   />
-                  <input
-                    type="text"
+                  <NumericParamInput
                     value={calibration[item.key]}
-                    onChange={(e) => onChangeCalibration({ [item.key]: e.target.value })}
+                    fallbackValue={fallbackCalibration[item.key]}
+                    onValueChange={(nextValue) => onChangeCalibration({ [item.key]: nextValue })}
                     className="rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums text-right text-slate-900"
                   />
                 </div>
@@ -519,10 +535,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 最大スキャンフレーム数（0=全編）
               </span>
               <div className="text-[11px] text-slate-500">上限を設けず全編スキャンする場合は 0</div>
-              <input
-                type="text"
+              <NumericParamInput
                 value={calibration.max_frames}
-                onChange={(e) => onChangeCalibration({ max_frames: e.target.value })}
+                fallbackValue={fallbackCalibration.max_frames}
+                onValueChange={(nextValue) => onChangeCalibration({ max_frames: nextValue })}
                 className="rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums text-right text-slate-900"
               />
             </div>
@@ -648,14 +664,14 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 : "border-white/70 bg-white/40",
             ].join(" ")}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-bold text-slate-800">既存データ</span>
               <button
                 type="button"
                 onClick={() => void handlePickImport()}
-                className="btn-inline text-[11px] font-semibold text-blue-700 inline-flex items-center gap-1"
+                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
               >
-                <Upload className="w-3 h-3" />
+                <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
                 参照
               </button>
             </div>

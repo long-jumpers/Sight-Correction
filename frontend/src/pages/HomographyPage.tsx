@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, FolderOpen, Image as ImageIcon } from "lucide-react";
+import { FolderOpen, Image as ImageIcon } from "lucide-react";
 import {
   CalibrationResult,
   HomographyCompletion,
@@ -7,11 +7,13 @@ import {
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
+import { NumericParamInput } from "../components/NumericParamInput";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
 
 interface HomographyPageProps {
   calibration: CalibrationResult | null;
   homography: HomographyForm;
+  fallbackHomography: HomographyForm;
   homographyImport: string;
   resolutionChoice: string;
   onChangeHomography: (patch: Partial<HomographyForm>) => void;
@@ -29,6 +31,7 @@ const HOM_EXTS = [".npy", ".npz"];
 export const HomographyPage: React.FC<HomographyPageProps> = ({
   calibration,
   homography,
+  fallbackHomography,
   homographyImport,
   resolutionChoice,
   onChangeHomography,
@@ -39,7 +42,6 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   onNotify,
   onBack,
 }) => {
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dragImage, setDragImage] = useState(false);
   const [preview, setPreview] = useState<{ url: string; w: number; h: number } | null>(null);
@@ -283,23 +285,13 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setDetailsOpen(!detailsOpen)}
-              className="btn-inline mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-slate-600"
-            >
-              {detailsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-              詳細パラメータを表示
-            </button>
-            {detailsOpen && (
-              <div className="mt-2 rounded-xl glass-subtle p-2.5 text-[11px] font-mono text-slate-700 space-y-1">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="shrink-0">読込元:</span>
-                  <ScrollablePathText text={calibration.source_path} className="flex-1 min-w-0" />
-                </div>
-                <div>歪み: [{calibration.distortion.map((v) => v.toFixed(5)).join(", ")}]</div>
+            <div className="mt-2.5 rounded-xl glass-subtle p-2.5 text-[11px] font-mono text-slate-700 space-y-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="shrink-0">読込元:</span>
+                <ScrollablePathText text={calibration.source_path} className="flex-1 min-w-0" />
               </div>
-            )}
+              <div>歪み: [{calibration.distortion.map((v) => v.toFixed(5)).join(", ")}]</div>
+            </div>
           </div>
         )}
 
@@ -351,20 +343,20 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
           <div className="grid grid-cols-2 gap-4">
             <label className="text-[12px] font-medium text-slate-700">
               平面の幅 (m) — 左下→右下
-              <input
-                type="text"
+              <NumericParamInput
                 value={homography.width}
-                onChange={(e) => onChangeHomography({ width: e.target.value })}
+                fallbackValue={fallbackHomography.width}
+                onValueChange={(nextValue) => onChangeHomography({ width: nextValue })}
                 placeholder="例: 2.0"
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
             </label>
             <label className="text-[12px] font-medium text-slate-700">
               平面の高さ (m) — 左下→左上
-              <input
-                type="text"
+              <NumericParamInput
                 value={homography.height}
-                onChange={(e) => onChangeHomography({ height: e.target.value })}
+                fallbackValue={fallbackHomography.height}
+                onValueChange={(nextValue) => onChangeHomography({ height: nextValue })}
                 placeholder="例: 1.5"
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
@@ -384,7 +376,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               <button
                 type="button"
                 onClick={() => void handlePickOutput()}
-                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800"
+                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
                 参照
@@ -406,15 +398,16 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               <button
                 type="button"
                 onClick={() => void handlePickImport()}
-                className="btn-compact shrink-0 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800"
+                className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
               >
+                <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
                 参照
               </button>
               <button
                 type="button"
                 disabled={!homographyImport.trim()}
                 onClick={() => void handleImportHomography()}
-                className="btn-compact shrink-0 px-3.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-900 disabled:opacity-45"
+                className="btn-compact shrink-0 px-3.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-900 border border-white/80 disabled:opacity-45"
               >
                 読込
               </button>
