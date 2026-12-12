@@ -7,6 +7,7 @@ import {
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
+import { ScrollablePathInput } from "../components/ScrollablePath";
 
 export interface LogEntry {
   id: number;
@@ -261,13 +262,11 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
 
           <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
             <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
-            <input
-              type="text"
+            <ScrollablePathInput
               value={calibration.video}
               onChange={(e) => onChangeCalibration({ video: e.target.value })}
               placeholder="選択された動画パス"
-              title={calibration.video}
-              className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none truncate"
+              className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none"
             />
           </div>
         </div>
@@ -343,8 +342,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         {/* Output Folder */}
         <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-3">
           <span className="text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
-          <input
-            type="text"
+          <ScrollablePathInput
             value={calibration.output}
             onChange={(e) => onChangeCalibration({ output: e.target.value })}
             className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
@@ -661,12 +659,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 参照
               </button>
             </div>
-            <input
-              type="text"
+            <ScrollablePathInput
               value={calibrationImport}
               onChange={(e) => onChangeImport(e.target.value)}
               placeholder=".npz / .npy"
-              title={calibrationImport}
               className="w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none"
             />
             <button

@@ -7,6 +7,7 @@ import {
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
+import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
 
 interface HomographyPageProps {
   calibration: CalibrationResult | null;
@@ -232,16 +233,14 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
 
         <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
           <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
-          <input
-            type="text"
+          <ScrollablePathInput
             value={homography.image}
             onChange={(e) => {
               setMismatch(null);
               onChangeHomography({ image: e.target.value });
             }}
             placeholder="基準画像のパス"
-            title={homography.image}
-            className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none truncate"
+            className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none"
           />
         </div>
       </div>
@@ -294,8 +293,9 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
             </button>
             {detailsOpen && (
               <div className="mt-2 rounded-xl glass-subtle p-2.5 text-[11px] font-mono text-slate-700 space-y-1">
-                <div className="truncate" title={calibration.source_path}>
-                  読込元: {calibration.source_path}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="shrink-0">読込元:</span>
+                  <ScrollablePathText text={calibration.source_path} className="flex-1 min-w-0" />
                 </div>
                 <div>歪み: [{calibration.distortion.map((v) => v.toFixed(5)).join(", ")}]</div>
               </div>
@@ -376,8 +376,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               出力先 (.npy) — 同階層に .txt と homography_bundle.npz も出力
             </div>
             <div className="flex items-center gap-2 rounded-xl glass-subtle px-3 py-1.5">
-              <input
-                type="text"
+              <ScrollablePathInput
                 value={homography.output}
                 onChange={(e) => onChangeHomography({ output: e.target.value })}
                 className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-900 focus:outline-none"
@@ -398,8 +397,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               既存のホモグラフィ行列 (.npy / .npz) を読み込む
             </div>
             <div className="flex items-center gap-2">
-              <input
-                type="text"
+              <ScrollablePathInput
                 value={homographyImport}
                 onChange={(e) => onChangeImport(e.target.value)}
                 placeholder="homography_matrix.npy / homography_bundle.npz"

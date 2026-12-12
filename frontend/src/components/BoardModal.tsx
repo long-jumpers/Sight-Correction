@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { FolderOpen, X } from "lucide-react";
 import { BoardForm, CalibrationForm, waitForApi } from "../api/bridge";
+import { ScrollablePathInput } from "./ScrollablePath";
 
 interface BoardModalProps {
   open: boolean;
@@ -157,8 +158,7 @@ export const BoardModal: React.FC<BoardModalProps> = ({
           <div>
             <div className="text-[12px] font-medium text-slate-700 mb-1">出力 PNG パス</div>
             <div className="flex items-center gap-2 rounded-xl glass-subtle px-3 py-1.5">
-              <input
-                type="text"
+              <ScrollablePathInput
                 value={board.output}
                 onChange={(e) => onChangeBoard({ output: e.target.value })}
                 className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-900 focus:outline-none"

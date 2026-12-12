@@ -111,7 +111,7 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
   button:not(:disabled):not(.btn-dropzone):not(.btn-phase-active):not(.btn-wide):not(.btn-inline):hover {
     transform: translateY(-1px) scale(1.035);
     filter: brightness(1.04);
-    box-shadow: 0 6px 18px rgba(37, 99, 235, 0.16), inset 0 0 0 1px rgba(59, 130, 246, 0.32);
+    box-shadow: 0 6px 18px rgba(37, 99, 235, 0.16);
   }
 
   button:not(:disabled):not(.btn-dropzone):not(.btn-phase-active):not(.btn-wide):not(.btn-inline):active {
@@ -204,4 +204,43 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.55);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.thin-path-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.thin-path-scrollbar:hover {
+  scrollbar-color: rgba(100, 116, 139, 0.48) transparent;
+}
+
+.thin-path-scrollbar::-webkit-scrollbar {
+  height: 2.5px;
+}
+
+.thin-path-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-path-scrollbar::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 9999px;
+}
+
+.thin-path-scrollbar:hover::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.48);
+}
+
+.thin-path-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(59, 130, 246, 0.78);
 }

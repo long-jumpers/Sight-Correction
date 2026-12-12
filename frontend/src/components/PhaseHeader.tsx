@@ -37,7 +37,7 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
                 className={[
                 "relative rounded-xl flex items-center justify-center gap-2 transition-all duration-300 ease-out whitespace-nowrap",
                 isActive
-                  ? "btn-phase-active flex-[1.55] px-5 py-2.5 scale-[1.03] bg-white/85 text-slate-900 shadow-md ring-1 ring-blue-500/30 font-semibold text-[14px]"
+                  ? "btn-phase-active flex-[1.55] px-5 py-2.5 scale-[1.03] bg-white/85 text-slate-900 shadow-md font-semibold text-[14px]"
                   : isClickable
                   ? "flex-1 px-3.5 py-2 bg-white/35 hover:bg-blue-50/75 hover:text-blue-800 text-slate-700 font-medium text-[13px] cursor-pointer"
                   : "flex-1 px-3.5 py-2 bg-white/20 text-slate-400 font-medium text-[13px] opacity-65 cursor-not-allowed",

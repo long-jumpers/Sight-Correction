@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Check, Copy, Download, FolderOpen } from "lucide-react";
 import { HomographyCompletion, waitForApi } from "../api/bridge";
+import { ScrollablePathText } from "../components/ScrollablePath";
 
 interface CompletionPageProps {
   completion: HomographyCompletion;
@@ -133,32 +134,35 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
               </span>
             </div>
 
-            <div className="rounded-xl glass-subtle p-3">
+            <div className="rounded-xl glass-subtle p-3 min-w-0">
               <div className="text-[11px] font-semibold text-slate-500">
                 {completion.loaded ? "読込元 (.npy / .npz)" : "ホモグラフィ行列 (.npy)"}
               </div>
-              <div className="text-[12px] font-mono text-slate-900 break-all mt-0.5">
-                {completion.output_path}
-              </div>
+              <ScrollablePathText
+                text={completion.output_path}
+                className="text-[12px] font-mono text-slate-900 mt-0.5"
+              />
             </div>
 
             {(!completion.loaded || completion.txt_exists) && (
-              <div className="rounded-xl glass-subtle p-3">
+              <div className="rounded-xl glass-subtle p-3 min-w-0">
                 <div className="text-[11px] font-semibold text-slate-500">確認用テキスト (.txt)</div>
-                <div className="text-[12px] font-mono text-slate-900 break-all mt-0.5">
-                  {completion.txt_path}
-                </div>
+                <ScrollablePathText
+                  text={completion.txt_path}
+                  className="text-[12px] font-mono text-slate-900 mt-0.5"
+                />
               </div>
             )}
 
             {(!completion.loaded || completion.bundle_exists) && (
-              <div className="rounded-xl glass-subtle p-3">
+              <div className="rounded-xl glass-subtle p-3 min-w-0">
                 <div className="text-[11px] font-semibold text-slate-500">
                   他アプリ連携用 統合ファイル (.npz)
                 </div>
-                <div className="text-[12px] font-mono text-slate-900 break-all mt-0.5">
-                  {completion.bundle_path}
-                </div>
+                <ScrollablePathText
+                  text={completion.bundle_path}
+                  className="text-[12px] font-mono text-slate-900 mt-0.5"
+                />
               </div>
             )}
           </div>
