@@ -129,7 +129,7 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-xl hover:bg-white/70 text-slate-600"
+            className="btn-compact p-1.5 rounded-xl hover:bg-white/70 text-slate-600"
             aria-label="閉じる"
           >
             <X className="w-5 h-5" />
@@ -248,7 +248,7 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleExportNotebook()}
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
+                  className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
                 >
                   <Download className="w-3.5 h-3.5 text-blue-600" />
                   .ipynb を保存

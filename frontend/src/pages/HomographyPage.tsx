@@ -384,7 +384,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               <button
                 type="button"
                 onClick={() => void handlePickOutput()}
-                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800"
+                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
                 参照
@@ -406,7 +406,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               <button
                 type="button"
                 onClick={() => void handlePickImport()}
-                className="shrink-0 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800"
+                className="btn-compact shrink-0 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800"
               >
                 参照
               </button>
@@ -414,7 +414,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
                 type="button"
                 disabled={!homographyImport.trim()}
                 onClick={() => void handleImportHomography()}
-                className="shrink-0 px-3.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-900 disabled:opacity-45"
+                className="btn-compact shrink-0 px-3.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-900 disabled:opacity-45"
               >
                 読込
               </button>

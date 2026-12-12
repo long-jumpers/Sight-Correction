@@ -283,7 +283,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 type="button"
                 disabled={logs.length === 0}
                 onClick={() => void handleCopyLogs()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/55 hover:bg-white/85 text-[11px] font-medium text-slate-700 disabled:opacity-40"
+                className="btn-compact inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/55 hover:bg-white/85 text-[11px] font-medium text-slate-700 disabled:opacity-40"
               >
                 <Copy className="w-3 h-3" />
                 コピー
@@ -292,7 +292,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 type="button"
                 disabled={logs.length === 0}
                 onClick={onClearLogs}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/55 hover:bg-rose-50 text-[11px] font-medium text-slate-700 hover:text-rose-700 disabled:opacity-40"
+                className="btn-compact inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/55 hover:bg-rose-50 text-[11px] font-medium text-slate-700 hover:text-rose-700 disabled:opacity-40"
               >
                 <Trash2 className="w-3 h-3" />
                 クリア
@@ -350,7 +350,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           <button
             type="button"
             onClick={() => void handlePickOutput()}
-            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
+            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
           >
             <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
             参照

@@ -94,7 +94,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
               <button
                 type="button"
                 onClick={() => void handleCopyMatrix()}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800"
+                className="btn-compact inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800"
               >
                 {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                 {copied ? "コピー済み" : "コピー"}

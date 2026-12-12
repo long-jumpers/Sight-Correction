@@ -105,7 +105,7 @@ export const PointPage: React.FC<PointPageProps> = ({
               key={String(z)}
               type="button"
               onClick={() => zoomCommandRef.current?.(z)}
-              className="px-2.5 py-1 rounded-lg text-[12px] font-mono font-semibold bg-white/65 hover:bg-white text-slate-800 border border-white"
+              className="btn-compact px-2.5 py-1 rounded-lg text-[12px] font-mono font-semibold bg-white/65 hover:bg-white text-slate-800 border border-white"
             >
               {z === "fit" ? "フィット" : `${z}x`}
             </button>
@@ -186,7 +186,7 @@ export const PointPage: React.FC<PointPageProps> = ({
                   onChangePoints(next);
                   setSelectedIndex(next.length > 0 ? next.length - 1 : null);
                 }}
-                className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-xl bg-white/65 hover:bg-white text-[12px] font-medium text-slate-800 disabled:opacity-45"
+                className="btn-compact flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-xl bg-white/65 hover:bg-white text-[12px] font-medium text-slate-800 disabled:opacity-45"
               >
                 <Undo2 className="w-3.5 h-3.5" />
                 1点戻す
@@ -198,7 +198,7 @@ export const PointPage: React.FC<PointPageProps> = ({
                   onChangePoints([]);
                   setSelectedIndex(null);
                 }}
-                className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-xl bg-white/65 hover:bg-white text-[12px] font-medium text-slate-800 disabled:opacity-45"
+                className="btn-compact flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-xl bg-white/65 hover:bg-white text-[12px] font-medium text-slate-800 disabled:opacity-45"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 やり直し

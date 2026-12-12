@@ -48,7 +48,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ items, onDismiss
             <button
               type="button"
               onClick={() => onDismiss(item.id)}
-              className="text-slate-400 hover:text-slate-700 p-0.5"
+              className="btn-compact text-slate-400 hover:text-slate-700 p-0.5"
               aria-label="閉じる"
             >
               <X className="w-3.5 h-3.5" />
