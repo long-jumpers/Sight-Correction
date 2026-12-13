@@ -9,6 +9,8 @@ interface MeasureModalProps {
   imageWidth: number;
   imageHeight: number;
   mmPerPx: number;
+  segments: MeasureSegment[];
+  onChangeSegments: React.Dispatch<React.SetStateAction<MeasureSegment[]>>;
   onNotify: (msg: string, tone?: "info" | "success" | "warning" | "danger", title?: string) => void;
   onClose: () => void;
 }
@@ -30,13 +32,16 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
   imageWidth,
   imageHeight,
   mmPerPx,
+  segments,
+  onChangeSegments,
   onNotify,
   onClose,
 }) => {
-  const [segments, setSegments] = useState<MeasureSegment[]>([]);
   const [draftStart, setDraftStart] = useState<[number, number] | null>(null);
   const [selected, setSelected] = useState<MeasureSelection | null>(null);
   const nextSegmentIdRef = useRef(1);
+  const segmentsRef = useRef(segments);
+  segmentsRef.current = segments;
   const [loupeEnabled, setLoupeEnabled] = useState(true);
   const [zoomLabel, setZoomLabel] = useState("100%");
   const zoomCommandRef = useRef<((factor: number | "fit") => void) | null>(null);
@@ -61,34 +66,39 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
     };
   }, [open]);
 
-  const handleCompleteSegment = useCallback((p1: [number, number], p2: [number, number]) => {
-    const id = nextSegmentIdRef.current++;
-    setSegments((prev) => {
-      const used = new Set(prev.map((s) => s.number));
-      let num = 1;
-      while (used.has(num)) num++;
-      const seg: MeasureSegment = { id, number: num, p1, p2 };
-      return [...prev, seg].sort((a, b) => a.number - b.number);
-    });
-    setDraftStart(null);
-    setSelected({ segmentId: id, pointIndex: 1 });
-  }, []);
+  const handleCompleteSegment = useCallback(
+    (p1: [number, number], p2: [number, number]) => {
+      const maxId = segmentsRef.current.reduce((acc, s) => Math.max(acc, s.id), 0);
+      const id = Math.max(nextSegmentIdRef.current, maxId + 1);
+      nextSegmentIdRef.current = id + 1;
+      onChangeSegments((prev) => {
+        const used = new Set(prev.map((s) => s.number));
+        let num = 1;
+        while (used.has(num)) num++;
+        const seg: MeasureSegment = { id, number: num, p1, p2 };
+        return [...prev, seg].sort((a, b) => a.number - b.number);
+      });
+      setDraftStart(null);
+      setSelected({ segmentId: id, pointIndex: 1 });
+    },
+    [onChangeSegments]
+  );
 
   const handleUpdateVertex = useCallback(
     (segmentId: number, pointIndex: 0 | 1, pt: [number, number]) => {
-      setSegments((prev) =>
+      onChangeSegments((prev) =>
         prev.map((seg) => {
           if (seg.id !== segmentId) return seg;
           return pointIndex === 0 ? { ...seg, p1: pt } : { ...seg, p2: pt };
         })
       );
     },
-    []
+    [onChangeSegments]
   );
 
   const handleDeleteSegment = useCallback(
     (segmentId: number) => {
-      setSegments((prev) => {
+      onChangeSegments((prev) => {
         const next = prev.filter((seg) => seg.id !== segmentId);
         if (selected?.segmentId === segmentId) {
           setSelected(next.length > 0 ? { segmentId: next[0].id, pointIndex: null } : null);
@@ -96,14 +106,14 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
         return next;
       });
     },
-    [selected]
+    [onChangeSegments, selected]
   );
 
   const handleClearAll = useCallback(() => {
-    setSegments([]);
+    onChangeSegments([]);
     setDraftStart(null);
     setSelected(null);
-  }, []);
+  }, [onChangeSegments]);
 
   useEffect(() => {
     if (!open) return;

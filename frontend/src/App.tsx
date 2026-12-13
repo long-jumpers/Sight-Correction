@@ -11,6 +11,7 @@ import {
 } from "./api/bridge";
 import { BoardModal } from "./components/BoardModal";
 import { ColabSettingsModal } from "./components/ColabSettingsModal";
+import { MeasureSegment } from "./components/MeasureCanvas";
 import { isValidNumericString } from "./components/NumericParamInput";
 import { ConflictModalInfo, OverwriteConflictModal } from "./components/OverwriteConflictModal";
 import { PhaseDef, PhaseHeader } from "./components/PhaseHeader";
@@ -133,6 +134,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [points, setPoints] = useState<[number, number][]>([]);
   const [completion, setCompletion] = useState<HomographyCompletion | null>(null);
+  const [measureSegments, setMeasureSegments] = useState<MeasureSegment[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(1);
   const saveTimerRef = useRef<number | null>(null);
@@ -146,6 +148,7 @@ export const App: React.FC = () => {
     setPreparedImage(null);
     setPoints([]);
     setCompletion(null);
+    setMeasureSegments([]);
   }, []);
 
   const appendLog = useCallback((text: string, tone: LogEntry["tone"] = "normal") => {
@@ -320,6 +323,7 @@ export const App: React.FC = () => {
       setPreparedImage(null);
       setPoints([]);
       setCompletion(null);
+      setMeasureSegments([]);
     }
     setHomography((prev) => ({ ...prev, ...patch }));
     const validPatch: Partial<HomographyForm> = {};
@@ -549,10 +553,12 @@ export const App: React.FC = () => {
               setPreparedImage(info);
               setPoints([]);
               setCompletion(null);
+              setMeasureSegments([]);
               setCurrentPhase(2);
             }}
             onLoadedCompletion={(comp) => {
               setCompletion(comp);
+              setMeasureSegments([]);
               setCurrentPhase(3);
             }}
             onNotify={notify}
@@ -572,6 +578,7 @@ export const App: React.FC = () => {
             onToggleLoupe={setLoupeEnabled}
             onSaved={(comp) => {
               setCompletion(comp);
+              setMeasureSegments([]);
               setCurrentPhase(3);
             }}
             onNotify={notify}
@@ -582,6 +589,22 @@ export const App: React.FC = () => {
         {currentPhase === 3 && completion && (
           <CompletionPage
             completion={completion}
+            measureSegments={measureSegments}
+            onChangeMeasureSegments={setMeasureSegments}
+            onAppliedTestImage={(warpedUrl, warpedScale) => {
+              setMeasureSegments([]);
+              setCompletion((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      warped_preview_url: warpedUrl,
+                      diagnostics: prev.diagnostics
+                        ? { ...prev.diagnostics, warped_scale: warpedScale }
+                        : prev.diagnostics,
+                    }
+                  : prev
+              );
+            }}
             onNotify={notify}
             onBackToSettings={() => setCurrentPhase(1)}
             onReselectPoints={preparedImage ? () => setCurrentPhase(2) : undefined}

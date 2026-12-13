@@ -3,14 +3,22 @@ import { Check, Copy, Download, FolderOpen, Image as ImageIcon, Ruler } from "lu
 import {
   DiagnosticStatus,
   HomographyCompletion,
+  HomographyDiagnostics,
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
+import { MeasureSegment } from "../components/MeasureCanvas";
 import { MeasureModal } from "../components/MeasureModal";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
 
 interface CompletionPageProps {
   completion: HomographyCompletion;
+  measureSegments: MeasureSegment[];
+  onChangeMeasureSegments: React.Dispatch<React.SetStateAction<MeasureSegment[]>>;
+  onAppliedTestImage: (
+    warpedUrl: string,
+    warpedScale: NonNullable<HomographyDiagnostics["warped_scale"]>
+  ) => void;
   onNotify: (msg: string, tone?: "info" | "success" | "warning" | "danger", title?: string) => void;
   onBackToSettings: () => void;
   onReselectPoints?: () => void;
@@ -37,6 +45,9 @@ const fmtSigned = (value: number, digits: number) =>
 
 export const CompletionPage: React.FC<CompletionPageProps> = ({
   completion,
+  measureSegments,
+  onChangeMeasureSegments,
+  onAppliedTestImage,
   onNotify,
   onBackToSettings,
   onReselectPoints,
@@ -53,8 +64,11 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
   useEffect(() => {
     setPreviewUrl(completion.warped_preview_url || "");
     setWarpedScale(completion.diagnostics?.warped_scale ?? null);
-    setTestImagePath("");
   }, [completion]);
+
+  useEffect(() => {
+    setTestImagePath("");
+  }, [completion.output_path, completion.matrix_text]);
 
   const applyTestImage = async (path: string) => {
     const trimmed = path.trim();
@@ -70,6 +84,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
       }
       setPreviewUrl(res.warped_preview_url);
       setWarpedScale(res.warped_scale);
+      onAppliedTestImage(res.warped_preview_url, res.warped_scale);
       onNotify("確認用画像へ歪み補正・ホモグラフィ変換を適用しました", "success");
     } finally {
       setApplyingImg(false);
@@ -500,6 +515,8 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
           imageWidth={warpedScale.width_px}
           imageHeight={warpedScale.height_px}
           mmPerPx={warpedScale.mm_per_px}
+          segments={measureSegments}
+          onChangeSegments={onChangeMeasureSegments}
           onNotify={onNotify}
           onClose={() => setMeasureOpen(false)}
         />
