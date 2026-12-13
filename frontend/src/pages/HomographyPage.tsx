@@ -426,6 +426,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
           <ScrollablePathInput
             value={homography.output}
             onChange={(e) => onChangeHomography({ output: e.target.value })}
+            placeholder="出力フォルダを選択"
             className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
           />
           <button

@@ -158,7 +158,7 @@ class CarryGraphyApi:
         saved = self.settings_store.load()
         cal_defaults = {
             "video": "",
-            "output": str(DEFAULT_RESULTS_DIR / "calibration"),
+            "output": "",
             "squares_x": "7",
             "squares_y": "5",
             "square_length": "30",
@@ -179,7 +179,7 @@ class CarryGraphyApi:
             "image": "",
             "width": "",
             "height": "",
-            "output": str(DEFAULT_RESULTS_DIR / "homography"),
+            "output": "",
         }
         colab_defaults = {
             "mode": "local",
@@ -195,15 +195,20 @@ class CarryGraphyApi:
         self._directories = {
             str(k): str(v) for k, v in get_section(saved, "directories").items() if isinstance(v, str)
         }
-        loaded_hom = {k: str(saved_hom.get(k, v)) for k, v in hom_defaults.items()}
-        if loaded_hom["output"]:
-            loaded_hom["output"] = _normalize_homography_output_dir(loaded_hom["output"])
+        loaded_cal = {
+            k: ("" if k in {"video", "output"} else str(saved_cal.get(k, v)))
+            for k, v in cal_defaults.items()
+        }
+        loaded_hom = {
+            k: ("" if k in {"image", "output"} else str(saved_hom.get(k, v)))
+            for k, v in hom_defaults.items()
+        }
         return {
             "ok": True,
-            "calibration": {k: str(saved_cal.get(k, v)) for k, v in cal_defaults.items()},
+            "calibration": loaded_cal,
             "board": {k: str(saved_board.get(k, v)) for k, v in board_defaults.items()},
             "homography": loaded_hom,
-            "default_homography_output": hom_defaults["output"],
+            "default_homography_output": "",
             "colab": {
                 "mode": str(saved_colab.get("mode", colab_defaults["mode"])),
                 "runtime": str(saved_colab.get("runtime", colab_defaults["runtime"])),
@@ -212,8 +217,8 @@ class CarryGraphyApi:
                 "notebook_token": str(saved_colab.get("notebook_token", colab_defaults["notebook_token"])),
             },
             "colab_runtimes": list(SUPPORTED_RUNTIMES),
-            "calibration_import": str(saved.get("calibration_import", "")),
-            "homography_import": str(saved.get("homography_import", "")),
+            "calibration_import": "",
+            "homography_import": "",
             "resolution_choice": str(saved.get("resolution_choice", "calibration")),
             "loupe_enabled": bool(saved.get("loupe_enabled", True)),
             "advanced_calibration_open": bool(saved.get("advanced_calibration_open", False)),
@@ -224,13 +229,21 @@ class CarryGraphyApi:
     def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             existing = self.settings_store.load()
+            cal_payload = {
+                k: v
+                for k, v in dict(payload.get("calibration", {})).items()
+                if k not in {"video", "output"}
+            }
+            hom_payload = {
+                k: v
+                for k, v in dict(payload.get("homography", {})).items()
+                if k not in {"image", "output"}
+            }
             data = {
-                "calibration": dict(payload.get("calibration", {})),
+                "calibration": cal_payload,
                 "board": dict(payload.get("board", {})),
-                "homography": dict(payload.get("homography", {})),
+                "homography": hom_payload,
                 "colab": dict(payload.get("colab", {})),
-                "calibration_import": str(payload.get("calibration_import", "")),
-                "homography_import": str(payload.get("homography_import", "")),
                 "resolution_choice": str(payload.get("resolution_choice", "calibration")),
                 "loupe_enabled": bool(payload.get("loupe_enabled", True)),
                 "advanced_calibration_open": bool(payload.get("advanced_calibration_open", False)),
@@ -294,6 +307,12 @@ class CarryGraphyApi:
                 self._directories[kind] = str(
                     Path(selected) if kind in {"folder", "homography_folder"} else Path(selected).parent
                 )
+                try:
+                    existing = self.settings_store.load()
+                    existing["directories"] = dict(self._directories)
+                    self.settings_store.save(existing)
+                except Exception:
+                    pass
             return {"ok": True, "cancelled": False, "path": selected}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
