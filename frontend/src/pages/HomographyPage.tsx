@@ -419,7 +419,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
       </div>
 
       {/* Right Column (2): 1. Output Folder | 2. Calibration Diagnostics | 3. Existing Data | 4. Actions */}
-      <div className="min-h-0 flex flex-col gap-3.5">
+      <div className="min-h-0 flex flex-col gap-[13px]">
         {/* 1. Output Folder */}
         <div className="glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3">
           <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
@@ -441,7 +441,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
         {/* 2. Calibration Diagnostics */}
         {calibration && diag ? (
           <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center justify-between gap-3 shrink-0">
               <h2 className="text-[14px] font-bold text-slate-900 shrink-0">
                 適用中のキャリブレーション
               </h2>
@@ -606,7 +606,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
             </div>
 
             {/* Distortion Coefficients (k1, k2, p1, p2, k3) */}
-            <div className="space-y-1.5">
+            <div className="shrink-0 space-y-1.5">
               <div className="text-[11px] font-semibold text-slate-600">歪み係数</div>
               <div className="grid grid-cols-5 gap-2">
                 {(

@@ -344,7 +344,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
       </div>
 
       {/* Right Column (3): Output Folder + Detailed Settings (Sliders & ArUco Sample) + Run & Existing */}
-      <div className="min-h-0 flex flex-col gap-3.5">
+      <div className="min-h-0 flex flex-col gap-[13px]">
         {/* 1. Output Folder */}
         <div className="glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3">
           <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
@@ -364,7 +364,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         </div>
 
         {/* Detailed Settings */}
-        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto space-y-3.5">
+        <div className="glass-panel rounded-2xl px-4 py-[15px] flex-1 min-h-0 overflow-y-auto space-y-[13px]">
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-bold text-slate-900">詳細設定</h2>
             <span className="text-[11px] text-slate-500">ArUco 辞書・ボード仕様・解析変域</span>
@@ -447,7 +447,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           </div>
 
           {/* Sliders + Numeric Inputs */}
-          <div className="space-y-2.5">
+          <div className="space-y-[9px]">
             {(
               [
                 {
@@ -526,7 +526,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               );
             })}
 
-            <div className="grid grid-cols-[190px_1fr_68px] items-center gap-3 pt-1">
+            <div className="grid grid-cols-[190px_1fr_68px] items-center gap-3 pt-[3px]">
               <span className="text-[12px] font-medium text-slate-700">
                 最大スキャンフレーム数
               </span>
