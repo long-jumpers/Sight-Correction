@@ -139,8 +139,6 @@ export const App: React.FC = () => {
   const calStartLockRef = useRef(false);
   const homographyImageRef = useRef(homography.image);
   homographyImageRef.current = homography.image;
-  const homographyOutputRef = useRef(homography.output);
-  homographyOutputRef.current = homography.output;
   const currentPhaseRef = useRef(currentPhase);
   currentPhaseRef.current = currentPhase;
 
@@ -230,7 +228,7 @@ export const App: React.FC = () => {
   }, []);
 
   const applySuggestedHomographyOutput = useCallback((suggested?: string) => {
-    if (!suggested || homographyOutputRef.current.trim()) return;
+    if (!suggested) return;
     setHomography((prev) => ({ ...prev, output: suggested }));
   }, []);
 
