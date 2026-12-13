@@ -27,7 +27,6 @@ interface CalibrationPageProps {
   progressPct: number;
   progressDetail: string;
   logs: LogEntry[];
-  hasCalibration: boolean;
   onChangeCalibration: (patch: Partial<CalibrationForm>) => void;
   onChangeColab: (patch: Partial<ColabForm>) => void;
   onChangeImport: (path: string) => void;
@@ -41,7 +40,6 @@ interface CalibrationPageProps {
     autoAdvance?: boolean
   ) => void;
   onNotify: (msg: string, tone?: "info" | "success" | "warning" | "danger", title?: string) => void;
-  onNext: () => void;
 }
 
 const VIDEO_EXTS = [".mp4", ".avi", ".mov", ".mkv", ".m4v"];
@@ -57,7 +55,6 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   progressPct,
   progressDetail,
   logs,
-  hasCalibration,
   onChangeCalibration,
   onChangeColab,
   onChangeImport,
@@ -67,7 +64,6 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   onClearLogs,
   onCalibrationReady,
   onNotify,
-  onNext,
 }) => {
   const [videoDrag, setVideoDrag] = useState(false);
   const [importDrag, setImportDrag] = useState(false);
@@ -611,16 +607,6 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   解析開始
-                </button>
-              )}
-
-              {!busy && hasCalibration && (
-                <button
-                  type="button"
-                  onClick={onNext}
-                  className="shrink-0 px-3 py-2 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white"
-                >
-                  次へ
                 </button>
               )}
             </div>

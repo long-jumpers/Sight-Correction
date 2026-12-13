@@ -87,6 +87,7 @@ export interface InitialStateResponse {
   calibration: CalibrationForm;
   board: BoardForm;
   homography: HomographyForm;
+  default_homography_output?: string;
   colab: ColabForm;
   colab_runtimes: string[];
   calibration_import: string;

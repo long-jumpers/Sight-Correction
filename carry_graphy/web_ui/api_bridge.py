@@ -181,6 +181,7 @@ class CarryGraphyApi:
             "calibration": {k: str(saved_cal.get(k, v)) for k, v in cal_defaults.items()},
             "board": {k: str(saved_board.get(k, v)) for k, v in board_defaults.items()},
             "homography": {k: str(saved_hom.get(k, v)) for k, v in hom_defaults.items()},
+            "default_homography_output": hom_defaults["output"],
             "colab": {
                 "mode": str(saved_colab.get("mode", colab_defaults["mode"])),
                 "runtime": str(saved_colab.get("runtime", colab_defaults["runtime"])),

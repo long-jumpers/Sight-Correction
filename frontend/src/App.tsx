@@ -129,6 +129,8 @@ export const App: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(1);
   const saveTimerRef = useRef<number | null>(null);
+  const defaultHomographyOutputRef = useRef<string>("");
+  const homographyOutputCustomizedRef = useRef<boolean>(false);
 
   const appendLog = useCallback((text: string, tone: LogEntry["tone"] = "normal") => {
     const id = logIdRef.current++;
@@ -171,6 +173,12 @@ export const App: React.FC = () => {
           DEFAULT_HOMOGRAPHY,
           HOMOGRAPHY_NUMERIC_KEYS
         );
+        const defaultHomOutput = (state.default_homography_output ?? "").trim();
+        defaultHomographyOutputRef.current = defaultHomOutput;
+        const loadedHomOutput = initialHomography.output.trim();
+        homographyOutputCustomizedRef.current = Boolean(
+          loadedHomOutput && loadedHomOutput !== defaultHomOutput
+        );
         setCalibration(initialCalibration);
         setLastValidCalibration(initialCalibration);
         setBoard(initialBoard);
@@ -192,6 +200,19 @@ export const App: React.FC = () => {
     return () => {
       active = false;
     };
+  }, []);
+
+  const applySuggestedHomographyOutput = useCallback((suggested?: string) => {
+    if (!suggested) return;
+    setHomography((prev) => {
+      const current = prev.output.trim();
+      const isDefaultOrEmpty =
+        !current || current === defaultHomographyOutputRef.current;
+      if (homographyOutputCustomizedRef.current || !isDefaultOrEmpty) {
+        return prev;
+      }
+      return { ...prev, output: suggested };
+    });
   }, []);
 
   useEffect(() => {
@@ -229,9 +250,7 @@ export const App: React.FC = () => {
           "success"
         );
         setCalResult(ev.calibration);
-        if (ev.suggested_homography_output) {
-          setHomography((prev) => ({ ...prev, output: ev.suggested_homography_output! }));
-        }
+        applySuggestedHomographyOutput(ev.suggested_homography_output);
         setMaxUnlockedPhase((prev) => Math.max(prev, 1));
         setCurrentPhase(1);
         notify(
@@ -243,7 +262,7 @@ export const App: React.FC = () => {
         );
       }
     });
-  }, [appendLog, notify]);
+  }, [appendLog, applySuggestedHomographyOutput, notify]);
 
   const handleChangeCalibration = useCallback((patch: Partial<CalibrationForm>) => {
     setCalibration((prev) => ({ ...prev, ...patch }));
@@ -278,6 +297,9 @@ export const App: React.FC = () => {
   }, []);
 
   const handleChangeHomography = useCallback((patch: Partial<HomographyForm>) => {
+    if (patch.output !== undefined) {
+      homographyOutputCustomizedRef.current = Boolean(patch.output.trim());
+    }
     setHomography((prev) => ({ ...prev, ...patch }));
     const validPatch: Partial<HomographyForm> = {};
     let hasValid = false;
@@ -417,7 +439,6 @@ export const App: React.FC = () => {
             progressPct={progressPct}
             progressDetail={progressDetail}
             logs={logs}
-            hasCalibration={calResult !== null}
             onChangeCalibration={handleChangeCalibration}
             onChangeColab={(patch) => setColab((prev) => ({ ...prev, ...patch }))}
             onChangeImport={setCalibrationImport}
@@ -427,17 +448,11 @@ export const App: React.FC = () => {
             onClearLogs={() => setLogs([])}
             onCalibrationReady={(result, suggestedHom, autoAdvance) => {
               setCalResult(result);
-              if (suggestedHom) {
-                setHomography((prev) => ({ ...prev, output: suggestedHom }));
-              }
+              applySuggestedHomographyOutput(suggestedHom);
               setMaxUnlockedPhase((prev) => Math.max(prev, 1));
               if (autoAdvance) setCurrentPhase(1);
             }}
             onNotify={notify}
-            onNext={() => {
-              setMaxUnlockedPhase((prev) => Math.max(prev, 1));
-              setCurrentPhase(1);
-            }}
           />
         )}
 
