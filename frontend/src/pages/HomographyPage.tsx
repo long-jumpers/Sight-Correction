@@ -674,7 +674,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
 
           <div>
             <div className="text-[12px] font-medium text-slate-700 mb-1">
-              出力先 (.npy) — 同階層に .txt と homography_bundle.npz も出力
+              出力先 (.npy)
             </div>
             <div className="flex items-center gap-2 rounded-xl glass-subtle px-3 py-1.5">
               <ScrollablePathInput

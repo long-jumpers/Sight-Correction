@@ -82,7 +82,7 @@ export const BoardModal: React.FC<BoardModalProps> = ({
       >
         <div className="px-6 py-4 border-b border-white/60 flex items-center justify-between">
           <div>
-            <h2 className="text-[17px] font-bold text-slate-900">ChArUco ボード作成（サブツール）</h2>
+            <h2 className="text-[17px] font-bold text-slate-900">ChArUco ボード作成</h2>
             <p className="text-[12px] text-slate-600 mt-0.5">
               キャリブレーション用の印刷向け PNG ボードを生成します
             </p>

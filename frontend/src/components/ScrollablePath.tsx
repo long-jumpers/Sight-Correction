@@ -1,16 +1,36 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
-function useHorizontalPathScroll<T extends HTMLElement>(
-  ref: React.RefObject<T>,
+function useOverlayPathScroll<T extends HTMLElement>(
+  elRef: React.RefObject<T>,
+  trackRef: React.RefObject<HTMLDivElement>,
   textValue: string,
-  skipAutoScrollWhenFocused = false,
-  onSync?: () => void
+  skipAutoScrollWhenFocused: boolean
 ) {
+  const [metrics, setMetrics] = useState({ overflow: false, leftPct: 0, widthPct: 100 });
+  const [dragging, setDragging] = useState(false);
+
+  const syncMetrics = useCallback(() => {
+    const el = elRef.current;
+    if (!el) return;
+    const sw = el.scrollWidth;
+    const cw = el.clientWidth;
+    if (sw <= cw + 1 || cw <= 0) {
+      setMetrics((prev) =>
+        prev.overflow ? { overflow: false, leftPct: 0, widthPct: 100 } : prev
+      );
+      return;
+    }
+    const widthPct = Math.max(14, (cw / sw) * 100);
+    const maxScroll = Math.max(1, sw - cw);
+    const leftPct = (el.scrollLeft / maxScroll) * (100 - widthPct);
+    setMetrics({ overflow: true, leftPct, widthPct });
+  }, [elRef]);
+
   useEffect(() => {
-    const el = ref.current;
+    const el = elRef.current;
     if (!el) return;
     if (skipAutoScrollWhenFocused && document.activeElement === el) {
-      onSync?.();
+      syncMetrics();
       return;
     }
     const raf = window.requestAnimationFrame(() => {
@@ -19,13 +39,13 @@ function useHorizontalPathScroll<T extends HTMLElement>(
       } else {
         el.scrollLeft = 0;
       }
-      onSync?.();
+      syncMetrics();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [ref, textValue, skipAutoScrollWhenFocused, onSync]);
+  }, [elRef, textValue, skipAutoScrollWhenFocused, syncMetrics]);
 
   useEffect(() => {
-    const el = ref.current;
+    const el = elRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth) return;
@@ -33,11 +53,61 @@ function useHorizontalPathScroll<T extends HTMLElement>(
       if (delta === 0) return;
       e.preventDefault();
       el.scrollLeft += delta;
-      onSync?.();
+      syncMetrics();
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [ref, onSync]);
+  }, [elRef, syncMetrics]);
+
+  useEffect(() => {
+    const el = elRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(syncMetrics);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [elRef, syncMetrics]);
+
+  const handleTrackMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const el = elRef.current;
+      const track = trackRef.current;
+      if (!el || !track || el.scrollWidth <= el.clientWidth) return;
+      e.preventDefault();
+      setDragging(true);
+      const rect = track.getBoundingClientRect();
+      const trackW = Math.max(1, rect.width);
+      const thumbW = (metrics.widthPct / 100) * trackW;
+      const thumbLeft = (metrics.leftPct / 100) * trackW;
+      const maxThumbLeft = Math.max(1, trackW - thumbW);
+      const clickX = e.clientX - rect.left;
+      const clickedThumb = clickX >= thumbLeft && clickX <= thumbLeft + thumbW;
+      const grabOffset = clickedThumb ? clickX - thumbLeft : thumbW / 2;
+
+      const updateFromClientX = (clientX: number) => {
+        const nextThumbLeft = Math.max(
+          0,
+          Math.min(maxThumbLeft, clientX - rect.left - grabOffset)
+        );
+        const ratio = nextThumbLeft / maxThumbLeft;
+        el.scrollLeft = ratio * (el.scrollWidth - el.clientWidth);
+        syncMetrics();
+      };
+      if (!clickedThumb) {
+        updateFromClientX(e.clientX);
+      }
+      const onMove = (ev: MouseEvent) => updateFromClientX(ev.clientX);
+      const onUp = () => {
+        setDragging(false);
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [elRef, trackRef, metrics.widthPct, metrics.leftPct, syncMetrics]
+  );
+
+  return { metrics, dragging, syncMetrics, handleTrackMouseDown };
 }
 
 interface ScrollablePathInputProps
@@ -53,73 +123,20 @@ export const ScrollablePathInput: React.FC<ScrollablePathInputProps> = ({
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
-  const [metrics, setMetrics] = useState({ overflow: false, leftPct: 0, widthPct: 100 });
-  const [dragging, setDragging] = useState(false);
-
-  const syncMetrics = useCallback(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    const sw = el.scrollWidth;
-    const cw = el.clientWidth;
-    if (sw <= cw + 1 || cw <= 0) {
-      setMetrics((prev) => (prev.overflow ? { overflow: false, leftPct: 0, widthPct: 100 } : prev));
-      return;
-    }
-    const widthPct = Math.max(14, (cw / sw) * 100);
-    const maxScroll = Math.max(1, sw - cw);
-    const leftPct = (el.scrollLeft / maxScroll) * (100 - widthPct);
-    setMetrics({ overflow: true, leftPct, widthPct });
-  }, []);
-
-  useHorizontalPathScroll(inputRef, value, true, syncMetrics);
-
-  useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(syncMetrics);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [syncMetrics]);
-
-  const handleTrackMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    const el = inputRef.current;
-    const track = trackRef.current;
-    if (!el || !track || el.scrollWidth <= el.clientWidth) return;
-    e.preventDefault();
-    setDragging(true);
-    const rect = track.getBoundingClientRect();
-    const trackW = Math.max(1, rect.width);
-    const thumbW = (metrics.widthPct / 100) * trackW;
-    const thumbLeft = (metrics.leftPct / 100) * trackW;
-    const maxThumbLeft = Math.max(1, trackW - thumbW);
-    const clickX = e.clientX - rect.left;
-    const clickedThumb = clickX >= thumbLeft && clickX <= thumbLeft + thumbW;
-    const grabOffset = clickedThumb ? clickX - thumbLeft : thumbW / 2;
-
-    const updateFromClientX = (clientX: number) => {
-      const nextThumbLeft = Math.max(0, Math.min(maxThumbLeft, clientX - rect.left - grabOffset));
-      const ratio = nextThumbLeft / maxThumbLeft;
-      el.scrollLeft = ratio * (el.scrollWidth - el.clientWidth);
-      syncMetrics();
-    };
-    if (!clickedThumb) {
-      updateFromClientX(e.clientX);
-    }
-    const onMove = (ev: MouseEvent) => updateFromClientX(ev.clientX);
-    const onUp = () => {
-      setDragging(false);
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  };
+  const { metrics, dragging, syncMetrics, handleTrackMouseDown } = useOverlayPathScroll(
+    inputRef,
+    trackRef,
+    value,
+    true
+  );
 
   const wrapperLayout = className.includes("w-full") ? "w-full" : "flex-1 min-w-0";
   const inputClasses = className
     .replace(/\bflex-1\b/g, "")
     .replace(/\bmin-w-0\b/g, "")
     .trim();
+  const hasOwnBoxPadding = /\b(?:py|p)-(?:\d|\[)/.test(inputClasses);
+  const trackBottomClass = hasOwnBoxPadding ? "bottom-[1px]" : "-bottom-[3px]";
 
   return (
     <div className={`group relative ${wrapperLayout}`}>
@@ -132,9 +149,7 @@ export const ScrollablePathInput: React.FC<ScrollablePathInputProps> = ({
           syncMetrics();
           onScroll?.(e);
         }}
-        className={`no-scrollbar overflow-x-auto whitespace-nowrap w-full ${
-          metrics.overflow ? "pb-[4px]" : ""
-        } ${inputClasses}`}
+        className={`no-scrollbar overflow-x-auto whitespace-nowrap w-full ${inputClasses}`}
         {...rest}
       />
       {metrics.overflow && (
@@ -142,7 +157,7 @@ export const ScrollablePathInput: React.FC<ScrollablePathInputProps> = ({
           ref={trackRef}
           onMouseDown={handleTrackMouseDown}
           title="ドラッグまたはクリックで横スクロール"
-          className={`absolute left-1 right-1 bottom-0 h-[8px] flex items-end pb-[1px] cursor-pointer transition-opacity duration-150 ${
+          className={`absolute left-1 right-1 ${trackBottomClass} h-[7px] flex items-end cursor-pointer transition-opacity duration-150 ${
             dragging ? "opacity-100" : "opacity-0 group-hover:opacity-100"
           }`}
         >
@@ -168,16 +183,49 @@ export const ScrollablePathText: React.FC<ScrollablePathTextProps> = ({
   text,
   className = "",
 }) => {
-  const ref = useRef<HTMLDivElement>(null);
-  useHorizontalPathScroll(ref, text, false);
+  const textRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const { metrics, dragging, syncMetrics, handleTrackMouseDown } = useOverlayPathScroll(
+    textRef,
+    trackRef,
+    text,
+    false
+  );
+
+  const wrapperLayout = className.includes("flex-1") ? "flex-1 min-w-0" : "w-full min-w-0";
+  const textClasses = className
+    .replace(/\bflex-1\b/g, "")
+    .replace(/\bmin-w-0\b/g, "")
+    .trim();
 
   return (
-    <div
-      ref={ref}
-      title={text}
-      className={`thin-path-scrollbar overflow-x-auto whitespace-nowrap pb-1 select-text cursor-text ${className}`}
-    >
-      {text}
+    <div className={`group relative ${wrapperLayout}`}>
+      <div
+        ref={textRef}
+        title={text}
+        onScroll={syncMetrics}
+        className={`no-scrollbar overflow-x-auto whitespace-nowrap select-text cursor-text ${textClasses}`}
+      >
+        {text}
+      </div>
+      {metrics.overflow && (
+        <div
+          ref={trackRef}
+          onMouseDown={handleTrackMouseDown}
+          title="ドラッグまたはクリックで横スクロール"
+          className={`absolute left-0 right-0 -bottom-[3px] h-[7px] flex items-end cursor-pointer transition-opacity duration-150 ${
+            dragging ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+          }`}
+        >
+          <div
+            className="h-[2.5px] rounded-full bg-slate-500/50 hover:bg-blue-500/80 transition-colors duration-100"
+            style={{
+              width: `${metrics.widthPct}%`,
+              marginLeft: `${metrics.leftPct}%`,
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 };

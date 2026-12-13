@@ -309,7 +309,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           <div className="flex-1 min-h-0 overflow-y-auto mt-2 space-y-1 pr-1 font-mono text-[11px] leading-relaxed">
             {logs.length === 0 ? (
               <div className="text-slate-400 py-4 text-center font-sans text-[12px]">
-                解析を実行するとここにログが蓄積されます（自動削除されません）
+                解析を実行するとここにログが蓄積されます
               </div>
             ) : (
               logs.map((entry) =>
@@ -452,7 +452,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               [
                 {
                   key: "stride",
-                  label: "間引き (stride)",
+                  label: "間引き",
                   min: 1,
                   max: 30,
                   step: 1,
@@ -460,7 +460,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 },
                 {
                   key: "top_n",
-                  label: "採用フレーム上限 (top_n)",
+                  label: "採用フレーム上限",
                   min: 5,
                   max: 100,
                   step: 1,
@@ -468,7 +468,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 },
                 {
                   key: "blur_threshold",
-                  label: "ブレ閾値 (blur_threshold)",
+                  label: "ブレ閾値",
                   min: 0,
                   max: 150,
                   step: 1,
@@ -476,7 +476,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 },
                 {
                   key: "min_corners",
-                  label: "最小コーナー数 (min_corners)",
+                  label: "最小コーナー数",
                   min: 4,
                   max: 50,
                   step: 1,
@@ -484,7 +484,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 },
                 {
                   key: "low_coverage",
-                  label: "低カバレッジ閾値 (low_coverage)",
+                  label: "低カバレッジ閾値",
                   min: 0,
                   max: 1,
                   step: 0.05,
@@ -528,7 +528,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
 
             <div className="grid grid-cols-[190px_1fr_68px] items-center gap-3 pt-1">
               <span className="text-[12px] font-medium text-slate-700">
-                最大スキャンフレーム数（0=全編）
+                最大スキャンフレーム数
               </span>
               <div className="text-[11px] text-slate-500">上限を設けず全編スキャンする場合は 0</div>
               <NumericParamInput
