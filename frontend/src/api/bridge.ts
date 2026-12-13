@@ -337,6 +337,11 @@ type PyWebViewApi = {
   save_warped_image: (
     target_path_str?: string
   ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
+  save_undistorted_image: (
+    image_path_str: string,
+    resolution_mode?: string,
+    target_path_str?: string
+  ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
   apply_homography_to_image: (image_path_str: string) => Promise<{
     ok: boolean;
     error?: string;

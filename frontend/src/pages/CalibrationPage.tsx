@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, Film, FolderOpen, Play, Settings2, Square, Trash2 } from "lucide-react";
 import {
   CalibrationForm,
@@ -141,6 +141,26 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
     };
   }, [calibration.video]);
 
+  const handleImport = useCallback(
+    async (explicitPath?: string) => {
+      const target = (explicitPath ?? calibrationImport).trim();
+      if (!target || busy) return;
+      try {
+        const api = await waitForApi();
+        const res = await api.import_calibration(target);
+        if (!res.ok || !res.calibration) {
+          onNotify(res.error || "読み込みに失敗しました。", "danger", "読込エラー");
+          return;
+        }
+        onCalibrationReady(res.calibration, res.suggested_homography_output, true);
+        onNotify("既存のキャリブレーションデータを読み込みました", "success");
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : String(err), "danger", "読込エラー");
+      }
+    },
+    [busy, calibrationImport, onCalibrationReady, onNotify]
+  );
+
   useEffect(() => {
     if (!dropEnabled) return;
     return subscribeFileDrops((paths) => {
@@ -151,7 +171,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           return;
         }
         if (CAL_EXTS.some((ext) => low.endsWith(ext))) {
-          onChangeImport(p);
+          if (!busy) {
+            onChangeImport(p);
+            void handleImport(p);
+          }
           return;
         }
       }
@@ -160,7 +183,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         "warning"
       );
     });
-  }, [dropEnabled, onChangeCalibration, onChangeImport, onNotify]);
+  }, [dropEnabled, busy, onChangeCalibration, onChangeImport, handleImport, onNotify]);
 
   const handlePickVideo = async () => {
     const api = await waitForApi();
@@ -177,21 +200,9 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   const handlePickImport = async () => {
     const api = await waitForApi();
     const res = await api.pick_file("calibration_file", calibrationImport);
-    if (res.ok && !res.cancelled && res.path) onChangeImport(res.path);
-  };
-
-  const handleImport = async () => {
-    try {
-      const api = await waitForApi();
-      const res = await api.import_calibration(calibrationImport);
-      if (!res.ok || !res.calibration) {
-        onNotify(res.error || "読み込みに失敗しました。", "danger", "読込エラー");
-        return;
-      }
-      onCalibrationReady(res.calibration, res.suggested_homography_output, true);
-      onNotify("既存のキャリブレーションデータを読み込みました", "success");
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), "danger", "読込エラー");
+    if (res.ok && !res.cancelled && res.path) {
+      onChangeImport(res.path);
+      await handleImport(res.path);
     }
   };
 
@@ -500,7 +511,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                   className={[
                     "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
                     calibration.k3_mode !== "fixed"
-                      ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                      ? "segment-active"
                       : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
                   ].join(" ")}
                 >
@@ -514,7 +525,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                   className={[
                     "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
                     calibration.k3_mode === "fixed"
-                      ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                      ? "segment-active"
                       : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
                   ].join(" ")}
                 >
@@ -648,8 +659,12 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           onDrop={(e) => {
             e.preventDefault();
             setImportDrag(false);
+            if (busy) return;
             const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
-            if (f?.path) onChangeImport(f.path);
+            if (f?.path) {
+              onChangeImport(f.path);
+              void handleImport(f.path);
+            }
           }}
           className={[
             "glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-2.5 transition-colors duration-150",
@@ -661,6 +676,17 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
             value={calibrationImport}
             disabled={busy}
             onChange={(e) => onChangeImport(e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.nativeEvent.isComposing &&
+                !busy &&
+                calibrationImport.trim()
+              ) {
+                e.preventDefault();
+                void handleImport();
+              }
+            }}
             placeholder=".npz / .npy"
             className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-55"
           />
@@ -694,7 +720,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 className={[
                   "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
                   !isColab
-                    ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                    ? "segment-active"
                     : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
                 ].join(" ")}
               >
@@ -707,7 +733,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 className={[
                   "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
                   isColab
-                    ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                    ? "segment-active"
                     : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
                 ].join(" ")}
               >

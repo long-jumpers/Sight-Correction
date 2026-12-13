@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { FolderOpen, Image as ImageIcon } from "lucide-react";
+import { Download, FolderOpen, Image as ImageIcon } from "lucide-react";
 import {
   CalibrationResult,
   DiagnosticStatus,
@@ -38,6 +38,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   onBack,
 }) => {
   const [busy, setBusy] = useState(false);
+  const [savingUndistorted, setSavingUndistorted] = useState(false);
   const [dragImage, setDragImage] = useState(false);
   const [preview, setPreview] = useState<{ url: string; w: number; h: number } | null>(null);
   const [mismatch, setMismatch] = useState<{
@@ -159,6 +160,24 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
     }
   };
 
+  const handleSaveUndistorted = async () => {
+    if (!homography.image.trim() || savingUndistorted) return;
+    setSavingUndistorted(true);
+    try {
+      const api = await waitForApi();
+      const res = await api.save_undistorted_image(homography.image, resolutionChoice);
+      if (!res.ok) {
+        onNotify(res.error || "歪み補正画像の保存に失敗しました。", "warning");
+        return;
+      }
+      if (!res.cancelled && res.path) {
+        onNotify(`歪み補正画像を保存しました: ${res.path}`, "success");
+      }
+    } finally {
+      setSavingUndistorted(false);
+    }
+  };
+
   const diagBadgeStyles: Record<DiagnosticStatus, string> = {
     good: "bg-emerald-500/15 text-emerald-800 border-emerald-500/30",
     warn: "bg-amber-500/15 text-amber-800 border-amber-500/35",
@@ -224,14 +243,13 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
       {/* Left Column (1): Reference Image (top) + Plane Size (bottom), matching CalibrationPage */}
       <div className="min-h-0 flex flex-col gap-4">
         <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <h2 className="text-[14px] font-bold text-slate-900">基準画像</h2>
-            {preview && (
-              <span className="text-[11px] font-mono text-slate-600 tabular-nums">
+          {preview && (
+            <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 tabular-nums px-1">
+              <span>
                 {preview.w} × {preview.h} px
               </span>
-            )}
-          </div>
+            </div>
+          )}
 
           <button
             type="button"
@@ -614,6 +632,24 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+
+            {/* Save Undistorted Image Action */}
+            <div className="mt-auto pt-2 border-t border-white/60 flex items-center justify-between gap-3 shrink-0">
+              <span className="text-[11px] text-slate-500 truncate">
+                {homography.image.trim()
+                  ? "キャリブレーション適用済み画像を出力"
+                  : "左上で基準画像を選択すると歪み補正画像を保存できます"}
+              </span>
+              <button
+                type="button"
+                disabled={!homography.image.trim() || savingUndistorted}
+                onClick={() => void handleSaveUndistorted()}
+                className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/85 disabled:opacity-45"
+              >
+                <Download className="w-3.5 h-3.5 text-blue-600" />
+                {savingUndistorted ? "保存中..." : "歪み補正画像を保存"}
+              </button>
             </div>
           </div>
         ) : (

@@ -317,11 +317,12 @@ class CarryGraphyApi:
 
             if kind in {"folder", "homography_folder"}:
                 result = self._window.create_file_dialog(dlg_folder, directory=start_dir)
-            elif kind in {"save_board", "save_homography", "save_warped", "save_notebook"}:
+            elif kind in {"save_board", "save_homography", "save_warped", "save_undistorted", "save_notebook"}:
                 file_types = {
                     "save_board": ("PNG 画像 (*.png)",),
                     "save_homography": ("NumPy ファイル (*.npy)",),
                     "save_warped": ("PNG 画像 (*.png)", "JPEG 画像 (*.jpg;*.jpeg)"),
+                    "save_undistorted": ("PNG 画像 (*.png)", "JPEG 画像 (*.jpg;*.jpeg)"),
                     "save_notebook": ("Jupyter Notebook (*.ipynb)",),
                 }[kind]
                 result = self._window.create_file_dialog(
@@ -1150,6 +1151,91 @@ class CarryGraphyApi:
             return {"ok": True, "cancelled": True, "path": ""}
         try:
             saved = save_image_color(Path(target_raw), self._warped_image)
+            return {"ok": True, "cancelled": False, "path": str(saved)}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def save_undistorted_image(
+        self,
+        image_path_str: str,
+        resolution_mode: str = "calibration",
+        target_path_str: str = "",
+    ) -> dict[str, Any]:
+        if self._calibration_data is None:
+            return {"ok": False, "error": "先にキャリブレーションを実行するか、既存データを読み込んでください。"}
+        img_raw = str(image_path_str or "").strip()
+        if not img_raw:
+            return {"ok": False, "error": "基準画像を選択してください。"}
+        img_path = Path(img_raw)
+        if not img_path.is_file():
+            return {"ok": False, "error": f"基準画像が見つかりません: {img_path}"}
+        if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
+            return {"ok": False, "error": f"対応していない画像形式です: {img_path.suffix}"}
+
+        target_raw = str(target_path_str or "").strip()
+        if not target_raw:
+            cal_src = str(
+                self._calibration_data.get("source")
+                or self._calibration_data.get("source_path")
+                or ""
+            ).strip()
+            default_dir = str(img_path.parent)
+            if cal_src:
+                cal_path = Path(cal_src)
+                if cal_path.is_file():
+                    default_dir = str(cal_path.parent)
+                elif cal_path.is_dir():
+                    default_dir = str(cal_path)
+            default_name = f"{img_path.stem}_undistorted.png"
+            picked = self.pick_file(
+                "save_undistorted", initial_dir=default_dir, default_name=default_name
+            )
+            if not picked.get("ok"):
+                return picked
+            if picked.get("cancelled"):
+                return {"ok": True, "cancelled": True, "path": ""}
+            target_raw = str(picked.get("path", ""))
+        if not target_raw:
+            return {"ok": True, "cancelled": True, "path": ""}
+
+        image = read_image_color(img_path)
+        if image is None or image.size == 0:
+            return {"ok": False, "error": f"画像を読み込めませんでした: {img_path}"}
+
+        height, width = image.shape[:2]
+        cal_w = int(self._calibration_data["width"])
+        cal_h = int(self._calibration_data["height"])
+        cal_camera_matrix = np.asarray(self._calibration_data["camera_matrix"], dtype=np.float64)
+        distortion = np.asarray(self._calibration_data["distortion"], dtype=np.float64)
+
+        if (width, height) != (cal_w, cal_h):
+            mode = str(resolution_mode or "calibration").strip()
+            if mode == "reference":
+                image, camera_matrix, _ = align_to_reference_resolution(
+                    image, cal_camera_matrix, (width, height), (cal_w, cal_h)
+                )
+            elif mode == "center_crop":
+                image, camera_matrix, _ = align_to_center_crop(
+                    image, cal_camera_matrix, (width, height), (cal_w, cal_h)
+                )
+            else:
+                image, camera_matrix, _ = align_to_calibration_resolution(
+                    image, cal_camera_matrix, (width, height), (cal_w, cal_h)
+                )
+        else:
+            camera_matrix = cal_camera_matrix.copy()
+
+        proc_h, proc_w = image.shape[:2]
+        new_camera_matrix, _ = cv2.getOptimalNewCameraMatrix(
+            camera_matrix,
+            distortion,
+            (proc_w, proc_h),
+            alpha=1.0,
+            newImgSize=(proc_w, proc_h),
+        )
+        undistorted = cv2.undistort(image, camera_matrix, distortion, None, new_camera_matrix)
+        try:
+            saved = save_image_color(Path(target_raw), undistorted)
             return {"ok": True, "cancelled": False, "path": str(saved)}
         except OSError as exc:
             return {"ok": False, "error": str(exc)}

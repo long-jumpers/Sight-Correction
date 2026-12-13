@@ -183,7 +183,7 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
               className={[
                 "btn-segment px-4 py-1.5 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-colors duration-150",
                 tab === "colab_ssh"
-                  ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                  ? "segment-active"
                   : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
               ].join(" ")}
             >
@@ -195,7 +195,7 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
               className={[
                 "btn-segment px-4 py-1.5 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-colors duration-150",
                 tab === "colab_notebook"
-                  ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                  ? "segment-active"
                   : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
               ].join(" ")}
             >

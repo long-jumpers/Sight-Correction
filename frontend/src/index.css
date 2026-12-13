@@ -57,6 +57,12 @@ body.measure-modal-open .app-main-surface .glass-panel {
   background: rgba(255, 255, 255, 0.72);
 }
 
+.segment-active {
+  background: linear-gradient(115deg, #111318 0%, #1d1730 55%, #31204f 100%);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(17, 19, 24, 0.24);
+}
+
 /* Smooth animated progress bar gradient */
 @keyframes progress-shimmer {
   0% {
