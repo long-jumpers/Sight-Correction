@@ -24,6 +24,7 @@ interface HomographyPageProps {
 }
 
 const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"];
+const refPreviewCache = new Map<string, { url: string; w: number; h: number }>();
 
 export const HomographyPage: React.FC<HomographyPageProps> = ({
   calibration,
@@ -40,7 +41,9 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   const [busy, setBusy] = useState(false);
   const [savingUndistorted, setSavingUndistorted] = useState(false);
   const [dragImage, setDragImage] = useState(false);
-  const [preview, setPreview] = useState<{ url: string; w: number; h: number } | null>(null);
+  const [preview, setPreview] = useState<{ url: string; w: number; h: number } | null>(
+    () => refPreviewCache.get(homography.image.trim()) ?? null
+  );
   const [mismatch, setMismatch] = useState<{
     imageSize: [number, number];
     calibrationSize: [number, number];
@@ -74,13 +77,20 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
       setPreview(null);
       return;
     }
+    const cached = refPreviewCache.get(raw);
+    if (cached) {
+      setPreview(cached);
+    }
     let cancelled = false;
     waitForApi()
       .then((api) => api.preview_reference_image(raw))
       .then((res) => {
         if (!cancelled && res.ok && res.preview_url) {
-          setPreview({ url: res.preview_url, w: res.width || 0, h: res.height || 0 });
+          const info = { url: res.preview_url, w: res.width || 0, h: res.height || 0 };
+          refPreviewCache.set(raw, info);
+          setPreview(info);
         } else if (!cancelled && !res.ok) {
+          refPreviewCache.delete(raw);
           setPreview(null);
         }
       })
@@ -242,7 +252,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
     <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[1fr_2fr] gap-4">
       {/* Left Column (1): Reference Image (top) + Plane Size (bottom), matching CalibrationPage */}
       <div className="min-h-0 flex flex-col gap-4">
-        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5">
+        <div
+          style={{ "--reveal-index": 0 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5"
+        >
           {preview && (
             <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 tabular-nums px-1">
               <span>
@@ -315,7 +328,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
         </div>
 
         {/* Bottom Left: Plane Real-World Dimensions */}
-        <div className="glass-panel rounded-2xl p-4 h-[44%] min-h-[210px] flex flex-col gap-3">
+        <div
+          style={{ "--reveal-index": 1 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl p-4 h-[44%] min-h-[210px] flex flex-col gap-3"
+        >
           <h2 className="text-[14px] font-bold text-slate-900 shrink-0">実寸設定</h2>
 
           <div className="grid grid-cols-2 gap-3 shrink-0">
@@ -413,7 +429,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
       {/* Right Column (2): 1. Output Folder | 2. Calibration Diagnostics | 3. Existing Data | 4. Actions */}
       <div className="min-h-0 flex flex-col gap-[13px]">
         {/* 1. Output Folder */}
-        <div className="glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3">
+        <div
+          style={{ "--reveal-index": 2 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3"
+        >
           <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
           <ScrollablePathInput
             value={homography.output}
@@ -433,7 +452,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
 
         {/* 2. Calibration Diagnostics */}
         {calibration && diag ? (
-          <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3">
+          <div
+            style={{ "--reveal-index": 3 } as React.CSSProperties}
+            className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3"
+          >
             <div className="flex items-center justify-between gap-3 shrink-0">
               <h2 className="text-[14px] font-bold text-slate-900 shrink-0">
                 適用中のキャリブレーション
@@ -653,13 +675,16 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
             </div>
           </div>
         ) : (
-          <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex items-center justify-center text-[13px] text-slate-500">
+          <div
+            style={{ "--reveal-index": 3 } as React.CSSProperties}
+            className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex items-center justify-center text-[13px] text-slate-500"
+          >
             適用中のキャリブレーションデータがありません
           </div>
         )}
 
         {mismatch && (
-          <div className="glass-panel rounded-2xl p-4 shrink-0 border border-amber-400/60 bg-amber-50/70">
+          <div className="animate-banner-in glass-panel rounded-2xl p-4 shrink-0 border border-amber-400/60 bg-amber-50/70">
             <div className="text-[13px] font-bold text-amber-900">
               基準画像とキャリブレーションの解像度が異なります
             </div>
@@ -722,7 +747,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
         )}
 
         {/* 3. Navigation Actions */}
-        <div className="glass-panel rounded-2xl px-4 py-3 shrink-0 flex items-center justify-between">
+        <div
+          style={{ "--reveal-index": 4 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl px-4 py-3 shrink-0 flex items-center justify-between"
+        >
           <button
             type="button"
             onClick={onBack}

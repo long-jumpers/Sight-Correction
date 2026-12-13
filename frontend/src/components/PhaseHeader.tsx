@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 import { Check, Grid, Ruler } from "lucide-react";
 
 export interface PhaseDef {
@@ -24,9 +24,63 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
   onOpenVerifyPage,
   onOpenBoardModal,
 }) => {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const hasMeasuredRef = useRef(false);
+  const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
+
+  useLayoutEffect(() => {
+    const update = () => {
+      const btn = tabRefs.current[currentPhase];
+      if (!btn) return;
+      const nextLeft = btn.offsetLeft;
+      const nextWidth = btn.offsetWidth;
+      setPill((prev) => {
+        if (prev.ready && prev.left === nextLeft && prev.width === nextWidth) {
+          return prev;
+        }
+        return { left: nextLeft, width: nextWidth, ready: true };
+      });
+      if (!hasMeasuredRef.current) {
+        window.requestAnimationFrame(() => {
+          hasMeasuredRef.current = true;
+        });
+      }
+    };
+    update();
+    const track = trackRef.current;
+    if (!track || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(track);
+    return () => ro.disconnect();
+  }, [currentPhase, phases.length]);
+
   return (
     <header className="shrink-0 px-5 pt-3.5 pb-1 flex items-center justify-between gap-4 select-none">
-      <div className="glass-panel rounded-2xl px-2.5 py-2 flex items-center gap-2 flex-1 min-w-0">
+      <div
+        ref={trackRef}
+        className="relative glass-panel rounded-2xl px-2.5 py-2 flex items-center gap-2 flex-1 min-w-0"
+      >
+        {pill.ready && (
+          <div
+            aria-hidden="true"
+            className={[
+              "pointer-events-none absolute top-2 bottom-2 left-0 rounded-xl bg-white/90 shadow-md z-0",
+              hasMeasuredRef.current
+                ? "transition-[transform,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                : "",
+            ].join(" ")}
+            style={{
+              width: `${pill.width}px`,
+              transform: `translateX(${pill.left}px)`,
+            }}
+          />
+        )}
+
         {phases.map((phase, idx) => {
           const isActive = idx === currentPhase;
           const isDone = Boolean(completedPhases[idx]) && !isActive;
@@ -35,16 +89,19 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
           return (
             <button
               key={phase.title}
+              ref={(node) => {
+                tabRefs.current[idx] = node;
+              }}
               type="button"
               disabled={!isClickable}
               onClick={() => isClickable && onSelectPhase(idx)}
-                className={[
-                "relative rounded-xl flex items-center justify-center gap-2 transition-all duration-300 ease-out whitespace-nowrap",
+              className={[
+                "btn-phase-tab relative z-10 flex-1 rounded-xl px-3.5 py-2.5 flex items-center justify-center gap-2 whitespace-nowrap font-semibold text-[13px] transition-colors duration-200",
                 isActive
-                  ? "btn-phase-active flex-[1.55] px-5 py-2.5 scale-[1.03] bg-white/85 text-slate-900 shadow-md font-semibold text-[14px]"
+                  ? "text-slate-900"
                   : isClickable
-                  ? "flex-1 px-3.5 py-2 bg-white/35 hover:bg-blue-50/75 hover:text-blue-800 text-slate-700 font-medium text-[13px] cursor-pointer"
-                  : "flex-1 px-3.5 py-2 bg-white/20 text-slate-400 font-medium text-[13px] opacity-65 cursor-not-allowed",
+                  ? "bg-white/30 hover:bg-blue-50/65 hover:text-blue-800 text-slate-700 cursor-pointer"
+                  : "bg-white/15 text-slate-400 opacity-55 cursor-not-allowed",
               ].join(" ")}
             >
               <span
@@ -70,7 +127,7 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
           type="button"
           onClick={onOpenVerifyPage}
           title="既存の統合ファイル（.npz）で変換・実寸距離を確認"
-          className="glass-panel rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80 transition-all duration-200"
+          className="glass-panel rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80"
         >
           <Ruler className="w-4 h-4 text-blue-600" />
           実寸計測・確認
@@ -80,7 +137,7 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
           type="button"
           onClick={onOpenBoardModal}
           title="ChArUco ボード作成ツールを開く"
-          className="glass-panel rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80 transition-all duration-200"
+          className="glass-panel rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80"
         >
           <Grid className="w-4 h-4 text-blue-600" />
           ボード作成

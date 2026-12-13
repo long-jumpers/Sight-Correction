@@ -9,6 +9,18 @@ import {
 } from "../api/bridge";
 import { isValidNumericString, NumericParamInput } from "../components/NumericParamInput";
 import { ScrollablePathInput } from "../components/ScrollablePath";
+import { SegmentedSwitch } from "../components/SegmentedSwitch";
+
+interface VideoPreviewInfo {
+  url: string;
+  w: number;
+  h: number;
+  fps: number;
+  frames: number;
+  duration: number;
+}
+
+const videoPreviewCache = new Map<string, VideoPreviewInfo>();
 
 export interface LogEntry {
   id: number;
@@ -70,14 +82,9 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   const [videoDrag, setVideoDrag] = useState(false);
   const [importDrag, setImportDrag] = useState(false);
   const [arucoSample, setArucoSample] = useState<{ dataUrl: string; grid: string; count: string } | null>(null);
-  const [videoPreview, setVideoPreview] = useState<{
-    url: string;
-    w: number;
-    h: number;
-    fps: number;
-    frames: number;
-    duration: number;
-  } | null>(null);
+  const [videoPreview, setVideoPreview] = useState<VideoPreviewInfo | null>(
+    () => videoPreviewCache.get(calibration.video.trim()) ?? null
+  );
   const lastColabSubModeRef = useRef<"colab_ssh" | "colab_notebook">(
     colab.mode === "colab_notebook" ? "colab_notebook" : "colab_ssh"
   );
@@ -118,20 +125,27 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
       setVideoPreview(null);
       return;
     }
+    const cached = videoPreviewCache.get(raw);
+    if (cached) {
+      setVideoPreview(cached);
+    }
     let cancelled = false;
     waitForApi()
       .then((api) => api.preview_video(raw))
       .then((res) => {
         if (!cancelled && res.ok && res.preview_url) {
-          setVideoPreview({
+          const info: VideoPreviewInfo = {
             url: res.preview_url,
             w: res.width || 0,
             h: res.height || 0,
             fps: res.fps || 0,
             frames: res.frame_count || 0,
             duration: res.duration_sec || 0,
-          });
+          };
+          videoPreviewCache.set(raw, info);
+          setVideoPreview(info);
         } else if (!cancelled && !res.ok) {
+          videoPreviewCache.delete(raw);
           setVideoPreview(null);
         }
       })
@@ -237,7 +251,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
       {/* Left Column (1): Video Drop + Persistent Log */}
       <div className="min-h-0 flex flex-col gap-4">
         {/* Video Drop & Path */}
-        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5">
+        <div
+          style={{ "--reveal-index": 0 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5"
+        >
           {videoPreview && (
             <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 tabular-nums px-1">
               <span>
@@ -314,7 +331,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         </div>
 
         {/* Persistent Execution Log */}
-        <div className="glass-panel rounded-2xl p-4 h-[44%] min-h-[190px] flex flex-col">
+        <div
+          style={{ "--reveal-index": 1 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl p-4 h-[44%] min-h-[190px] flex flex-col"
+        >
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/60">
             <div className="flex items-center gap-2">
               <span className="text-[13px] font-bold text-slate-800">ログ</span>
@@ -389,7 +409,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
       {/* Right Column (3): Output Folder + Detailed Settings (Sliders & ArUco Sample) + Run & Existing */}
       <div className="min-h-0 flex flex-col gap-[13px]">
         {/* 1. Output Folder */}
-        <div className="glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3">
+        <div
+          style={{ "--reveal-index": 2 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3"
+        >
           <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
           <ScrollablePathInput
             value={calibration.output}
@@ -410,7 +433,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         </div>
 
         {/* Detailed Settings */}
-        <div className="glass-panel rounded-2xl px-4 py-[15px] flex-1 min-h-0 overflow-y-auto space-y-[13px]">
+        <div
+          style={{ "--reveal-index": 3 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl px-4 py-[15px] flex-1 min-h-0 overflow-y-auto space-y-[13px]"
+        >
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-bold text-slate-900">詳細設定</h2>
             <span className="text-[11px] text-slate-500">ArUco 辞書・ボード仕様・解析変域</span>
@@ -501,37 +527,25 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
             </div>
 
             <div className="shrink-0 rounded-xl glass-subtle px-3.5 py-3 flex flex-col justify-center">
-              <div className="text-[11px] font-semibold text-slate-600">歪み係数 k3</div>
-              <div className="mt-1.5 inline-flex items-center rounded-xl bg-slate-200/75 border border-slate-300/60 p-1 gap-1">
-                <button
-                  type="button"
-                  disabled={busy}
-                  title="和集合カバレッジに応じて k3 固定を自動判定"
-                  onClick={() => onChangeCalibration({ k3_mode: "auto" })}
-                  className={[
-                    "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
-                    calibration.k3_mode !== "fixed"
-                      ? "segment-active"
-                      : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
-                  ].join(" ")}
-                >
-                  自動
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  title="k3 を常に 0 で固定 (CALIB_FIX_K3)"
-                  onClick={() => onChangeCalibration({ k3_mode: "fixed" })}
-                  className={[
-                    "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
-                    calibration.k3_mode === "fixed"
-                      ? "segment-active"
-                      : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
-                  ].join(" ")}
-                >
-                  固定 (0)
-                </button>
-              </div>
+              <div className="text-[11px] font-semibold text-slate-600 mb-1.5">歪み係数 k3</div>
+              <SegmentedSwitch
+                size="sm"
+                disabled={busy}
+                value={calibration.k3_mode === "fixed" ? "fixed" : "auto"}
+                onChange={(val) => onChangeCalibration({ k3_mode: val })}
+                options={[
+                  {
+                    value: "auto",
+                    label: "自動",
+                    title: "和集合カバレッジに応じて k3 固定を自動判定",
+                  },
+                  {
+                    value: "fixed",
+                    label: "固定 (0)",
+                    title: "k3 を常に 0 で固定 (CALIB_FIX_K3)",
+                  },
+                ]}
+              />
             </div>
           </div>
 
@@ -666,8 +680,9 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               void handleImport(f.path);
             }
           }}
+          style={{ "--reveal-index": 4 } as React.CSSProperties}
           className={[
-            "glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-2.5 transition-colors duration-150",
+            "animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-2.5 transition-colors duration-150",
             importDrag ? "ring-2 ring-blue-500/60 bg-blue-50/70" : "",
           ].join(" ")}
         >
@@ -710,36 +725,23 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         </div>
 
         {/* 4. Run Controls + Progress Bar */}
-        <div className="glass-panel rounded-2xl p-4 shrink-0 flex flex-col justify-between gap-2.5">
+        <div
+          style={{ "--reveal-index": 5 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl p-4 shrink-0 flex flex-col justify-between gap-2.5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center rounded-xl bg-slate-200/75 border border-slate-300/60 p-1 gap-1">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onChangeColab({ mode: "local" })}
-                className={[
-                  "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
-                  !isColab
-                    ? "segment-active"
-                    : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
-                ].join(" ")}
-              >
-                ローカル
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onChangeColab({ mode: lastColabSubModeRef.current })}
-                className={[
-                  "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
-                  isColab
-                    ? "segment-active"
-                    : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
-                ].join(" ")}
-              >
-                Colab
-              </button>
-            </div>
+            <SegmentedSwitch
+              size="sm"
+              disabled={busy}
+              value={isColab ? "colab" : "local"}
+              onChange={(val) =>
+                onChangeColab({ mode: val === "local" ? "local" : lastColabSubModeRef.current })
+              }
+              options={[
+                { value: "local", label: "ローカル" },
+                { value: "colab", label: "Colab" },
+              ]}
+            />
 
             <button
               type="button"
@@ -787,7 +789,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
             <div className="h-2.5 w-full rounded-full bg-slate-900/10 overflow-hidden p-[1px]">
               <div
                 className={[
-                  "h-full rounded-full transition-[width] duration-300 ease-out",
+                  "h-full rounded-full transition-[width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]",
                   busy ? "progress-gradient-running" : "progress-gradient-idle",
                 ].join(" ")}
                 style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}

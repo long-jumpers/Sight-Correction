@@ -165,15 +165,22 @@ export const App: React.FC = () => {
     setLogs((prev) => [...prev.slice(-500), { id, time: nowStamp(), text, tone }]);
   }, []);
 
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.map((item) => (item.id === id ? { ...item, leaving: true } : item)));
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 190);
+  }, []);
+
   const notify = useCallback(
     (message: string, tone: ToastItem["tone"] = "info", title?: string) => {
       const id = toastIdRef.current++;
       setToasts((prev) => [...prev, { id, title, message, tone }]);
       window.setTimeout(() => {
-        setToasts((prev) => prev.filter((item) => item.id !== id));
+        dismissToast(id);
       }, 4200);
     },
-    []
+    [dismissToast]
   );
 
   useEffect(() => {
@@ -657,7 +664,7 @@ export const App: React.FC = () => {
 
       <ToastContainer
         items={toasts}
-        onDismiss={(id) => setToasts((prev) => prev.filter((item) => item.id !== id))}
+        onDismiss={dismissToast}
       />
     </div>
   );

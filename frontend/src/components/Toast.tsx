@@ -6,6 +6,7 @@ export interface ToastItem {
   title?: string;
   message: string;
   tone: "info" | "success" | "warning" | "danger";
+  leaving?: boolean;
 }
 
 interface ToastContainerProps {
@@ -36,7 +37,10 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ items, onDismiss
         return (
           <div
             key={item.id}
-            className="pointer-events-auto glass-modal rounded-2xl px-4 py-3 flex items-start gap-2.5"
+            className={[
+              "pointer-events-auto glass-modal rounded-2xl px-4 py-3 flex items-start gap-2.5",
+              item.leaving ? "toast-leaving" : "animate-toast-in",
+            ].join(" ")}
           >
             <Icon className={`w-4 h-4 mt-0.5 shrink-0 ${iconColor}`} />
             <div className="flex-1 min-w-0">

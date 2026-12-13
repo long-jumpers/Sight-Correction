@@ -22,6 +22,7 @@ import {
 } from "../api/bridge";
 import { MeasureCanvas, MeasureSegment, MeasureSelection } from "../components/MeasureCanvas";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
+import { useModalPresence } from "../hooks/useModalPresence";
 
 export interface VerifyPageState {
   bundlePath: string;
@@ -93,6 +94,15 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
   const [savingImg, setSavingImg] = useState(false);
   const [dragOverCanvas, setDragOverCanvas] = useState(false);
   const [diagModal, setDiagModal] = useState<"none" | "homography" | "calibration">("none");
+  const lastDiagModalRef = useRef<"homography" | "calibration">("homography");
+  if (diagModal !== "none") {
+    lastDiagModalRef.current = diagModal;
+  }
+  const activeDiagModal = diagModal !== "none" ? diagModal : lastDiagModalRef.current;
+  const { rendered: diagRendered, visible: diagVisible } = useModalPresence(
+    diagModal !== "none",
+    190
+  );
   const [copiedMatrix, setCopiedMatrix] = useState(false);
 
   const [draftStart, setDraftStart] = useState<[number, number] | null>(null);
@@ -394,7 +404,10 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
   return (
     <div className="flex-1 min-h-0 px-5 pb-4 pt-3 flex flex-col gap-3">
       {/* Top Bar */}
-      <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 shrink-0">
+      <div
+        style={{ "--reveal-index": 0 } as React.CSSProperties}
+        className="animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 shrink-0"
+      >
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -481,8 +494,9 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
       <div className="flex-1 min-h-0 flex gap-4">
         {/* Left Canvas Area */}
         <div
+          style={{ "--reveal-index": 1 } as React.CSSProperties}
           className={[
-            "flex-1 min-w-0 relative rounded-2xl transition-all duration-150",
+            "animate-box-reveal flex-1 min-w-0 relative rounded-2xl transition-all duration-150",
             dragOverCanvas ? "ring-2 ring-blue-500/70" : "",
           ].join(" ")}
           onDragOver={(e) => {
@@ -583,7 +597,10 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
         {/* Right Slim Dock (2 separate boxes: Data Load + Segment Measurement) */}
         <div className="w-[300px] shrink-0 flex flex-col gap-3 min-h-0">
           {/* Box 1: Data Load */}
-          <div className="glass-panel rounded-2xl p-3.5 space-y-2 shrink-0">
+          <div
+            style={{ "--reveal-index": 2 } as React.CSSProperties}
+            className="animate-box-reveal glass-panel rounded-2xl p-3.5 space-y-2 shrink-0"
+          >
             <div className="text-[12px] font-bold text-slate-800">データ読込</div>
 
             <div className="flex items-center gap-1.5">
@@ -646,7 +663,10 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
           </div>
 
           {/* Box 2: Segment Measurement */}
-          <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-3">
+          <div
+            style={{ "--reveal-index": 3 } as React.CSSProperties}
+            className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-3"
+          >
             {/* Selected Segment Card */}
           <div className="rounded-xl glass-subtle p-3 space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2">
@@ -770,17 +790,24 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
       </div>
 
       {/* Calibration Diagnostics Modal */}
-      {diagModal === "calibration" &&
+      {diagRendered &&
+        activeDiagModal === "calibration" &&
         state.data?.calibration_diagnostics &&
         (() => {
           const cdiag = state.data.calibration_diagnostics;
           return createPortal(
             <div
-              className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-sm flex items-center justify-center p-4"
+              className={[
+                "fixed inset-0 z-50 flex items-center justify-center p-4 transition-[opacity,backdrop-filter,background-color] duration-200 ease-out",
+                diagVisible ? "bg-slate-900/35 backdrop-blur-sm opacity-100" : "bg-slate-900/0 backdrop-blur-none opacity-0",
+              ].join(" ")}
               onClick={() => setDiagModal("none")}
             >
               <div
-                className="glass-modal rounded-3xl w-[780px] max-w-[94vw] max-h-[88vh] overflow-y-auto p-6 space-y-4"
+                className={[
+                  "glass-modal rounded-3xl w-[780px] max-w-[94vw] max-h-[88vh] overflow-y-auto p-6 space-y-4 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  diagVisible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4",
+                ].join(" ")}
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex items-center justify-between gap-3">
@@ -1015,15 +1042,22 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
         })()}
 
       {/* Homography Diagnostics Summary Modal */}
-      {diagModal === "homography" &&
+      {diagRendered &&
+        activeDiagModal === "homography" &&
         state.data &&
         createPortal(
           <div
-            className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-sm flex items-center justify-center p-4"
+            className={[
+              "fixed inset-0 z-50 flex items-center justify-center p-4 transition-[opacity,backdrop-filter,background-color] duration-200 ease-out",
+              diagVisible ? "bg-slate-900/35 backdrop-blur-sm opacity-100" : "bg-slate-900/0 backdrop-blur-none opacity-0",
+            ].join(" ")}
             onClick={() => setDiagModal("none")}
           >
             <div
-              className="glass-modal rounded-3xl w-[780px] max-w-[94vw] max-h-[88vh] overflow-y-auto p-6 space-y-4"
+              className={[
+                "glass-modal rounded-3xl w-[780px] max-w-[94vw] max-h-[88vh] overflow-y-auto p-6 space-y-4 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                diagVisible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4",
+              ].join(" ")}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-3">

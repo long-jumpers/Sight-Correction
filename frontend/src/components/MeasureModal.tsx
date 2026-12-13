@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Copy, Ruler, Trash2, X } from "lucide-react";
+import { useModalPresence } from "../hooks/useModalPresence";
 import { MeasureCanvas, MeasureSegment, MeasureSelection } from "./MeasureCanvas";
 
 interface MeasureModalProps {
@@ -46,6 +47,7 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
   const [zoomLabel, setZoomLabel] = useState("100%");
   const zoomCommandRef = useRef<((factor: number | "fit") => void) | null>(null);
   const itemRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const { rendered, visible } = useModalPresence(open, 190);
 
   useEffect(() => {
     if (!open || !selected) return;
@@ -60,11 +62,11 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
   }, []);
 
   useEffect(() => {
-    document.body.classList.toggle("measure-modal-open", open);
+    document.body.classList.toggle("measure-modal-open", visible);
     return () => {
       document.body.classList.remove("measure-modal-open");
     };
-  }, [open]);
+  }, [visible]);
 
   const handleCompleteSegment = useCallback(
     (p1: [number, number], p2: [number, number]) => {
@@ -150,7 +152,7 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, draftStart, selected, handleDeleteSegment, onClose]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   const selectedSegment = selected
     ? segments.find((s) => s.id === selected.segmentId) ?? null
@@ -180,12 +182,21 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
   return createPortal(
     <>
       {/* 1. Single full-screen dim scrim (no backdrop-filter, zero seams) */}
-      <div className="fixed inset-0 z-50 bg-slate-900/30" onClick={onClose} />
+      <div
+        className={[
+          "fixed inset-0 z-50 bg-slate-900/30 transition-opacity duration-200 ease-out",
+          visible ? "opacity-100" : "opacity-0",
+        ].join(" ")}
+        onClick={onClose}
+      />
 
       {/* 2. Unified single rounded modal card (no backdrop-filter; seamless blur behind) */}
       <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-4">
         <div
-          className="pointer-events-auto rounded-3xl w-[94vw] h-[90vh] overflow-hidden bg-white/[0.86] border border-white/95 shadow-[0_24px_64px_rgba(15,23,42,0.18)] flex flex-col"
+          className={[
+            "pointer-events-auto rounded-3xl w-[94vw] h-[90vh] overflow-hidden bg-white/[0.86] border border-white/95 shadow-[0_24px_64px_rgba(15,23,42,0.18)] flex flex-col transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+            visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4",
+          ].join(" ")}
           onClick={(e) => e.stopPropagation()}
         >
           {/* Top Toolbar */}

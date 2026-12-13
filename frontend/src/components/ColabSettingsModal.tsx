@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Download, Plug, Unplug, X } from "lucide-react";
 import { ColabForm, ColabStatus, waitForApi } from "../api/bridge";
+import { useModalPresence } from "../hooks/useModalPresence";
+import { SegmentedSwitch } from "./SegmentedSwitch";
 
 interface ColabSettingsModalProps {
   open: boolean;
@@ -28,6 +30,7 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
   const openRef = useRef(open);
   openRef.current = open;
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const { rendered, visible } = useModalPresence(open, 190);
 
   useEffect(() => {
     if (!open) return;
@@ -71,7 +74,7 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
       .catch(() => {});
   }, [open, colab.mode]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   const handleSelectTab = (next: "colab_ssh" | "colab_notebook") => {
     setTab(next);
@@ -148,14 +151,20 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/25 backdrop-blur-sm flex items-center justify-center p-6"
+      className={[
+        "fixed inset-0 z-50 flex items-center justify-center p-6 transition-[opacity,backdrop-filter,background-color] duration-200 ease-out",
+        visible ? "bg-slate-900/25 backdrop-blur-sm opacity-100" : "bg-slate-900/0 backdrop-blur-none opacity-0",
+      ].join(" ")}
       onClick={onClose}
     >
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        className="glass-modal rounded-3xl w-full max-w-xl flex flex-col overflow-hidden"
+        className={[
+          "glass-modal rounded-3xl w-full max-w-xl flex flex-col overflow-hidden transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+          visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4",
+        ].join(" ")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 py-4 border-b border-white/60 flex items-center justify-between">
@@ -176,32 +185,16 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
         </div>
 
         <div className="p-6 space-y-5">
-          <div className="inline-flex items-center rounded-xl bg-slate-200/75 border border-slate-300/60 p-1 gap-1">
-            <button
-              type="button"
-              onClick={() => handleSelectTab("colab_ssh")}
-              className={[
-                "btn-segment px-4 py-1.5 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-colors duration-150",
-                tab === "colab_ssh"
-                  ? "segment-active"
-                  : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
-              ].join(" ")}
-            >
-              SSH直結 (CLI)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSelectTab("colab_notebook")}
-              className={[
-                "btn-segment px-4 py-1.5 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-colors duration-150",
-                tab === "colab_notebook"
-                  ? "segment-active"
-                  : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
-              ].join(" ")}
-            >
-              ノートブック (.ipynb)
-            </button>
-          </div>
+          <SegmentedSwitch
+            size="md"
+            disabled={busy}
+            value={tab}
+            onChange={handleSelectTab}
+            options={[
+              { value: "colab_ssh", label: "SSH直結 (CLI)" },
+              { value: "colab_notebook", label: "ノートブック (.ipynb)" },
+            ]}
+          />
 
           {tab === "colab_ssh" ? (
             <div className="space-y-4">

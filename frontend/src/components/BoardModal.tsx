@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { FolderOpen, X } from "lucide-react";
 import { BoardForm, CalibrationForm, waitForApi } from "../api/bridge";
+import { useModalPresence } from "../hooks/useModalPresence";
 import { NumericParamInput } from "./NumericParamInput";
 import { ScrollablePathInput } from "./ScrollablePath";
 
@@ -33,6 +34,7 @@ export const BoardModal: React.FC<BoardModalProps> = ({
   const [previewUrl, setPreviewUrl] = useState("");
   const [previewSize, setPreviewSize] = useState<{ w: number; h: number } | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const { rendered, visible } = useModalPresence(open, 190);
 
   useEffect(() => {
     setPreviewUrl("");
@@ -75,7 +77,7 @@ export const BoardModal: React.FC<BoardModalProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, busy, onClose]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   const handlePickOutput = async () => {
     const api = await waitForApi();
@@ -115,14 +117,20 @@ export const BoardModal: React.FC<BoardModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/25 backdrop-blur-sm flex items-center justify-center p-6"
+      className={[
+        "fixed inset-0 z-50 flex items-center justify-center p-6 transition-[opacity,backdrop-filter,background-color] duration-200 ease-out",
+        visible ? "bg-slate-900/25 backdrop-blur-sm opacity-100" : "bg-slate-900/0 backdrop-blur-none opacity-0",
+      ].join(" ")}
       onClick={onClose}
     >
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        className="glass-modal rounded-3xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden"
+        className={[
+          "glass-modal rounded-3xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+          visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4",
+        ].join(" ")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 py-4 border-b border-white/60 flex items-center justify-between">

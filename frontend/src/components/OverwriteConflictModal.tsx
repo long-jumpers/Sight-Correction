@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { AlertTriangle, X } from "lucide-react";
+import { useModalPresence } from "../hooks/useModalPresence";
 import { ScrollablePathText } from "./ScrollablePath";
 
 export interface ConflictModalInfo {
@@ -27,6 +28,12 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
   onCancel,
 }) => {
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const lastInfoRef = useRef<ConflictModalInfo | null>(info);
+  if (info) {
+    lastInfoRef.current = info;
+  }
+  const activeInfo = info ?? lastInfoRef.current;
+  const { rendered, visible } = useModalPresence(open && info !== null, 190);
 
   useEffect(() => {
     if (!open || !info) return;
@@ -57,18 +64,24 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, info, busy, onCancel]);
 
-  if (!open || !info) return null;
+  if (!rendered || !activeInfo) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/25 backdrop-blur-sm flex items-center justify-center p-6"
+      className={[
+        "fixed inset-0 z-50 flex items-center justify-center p-6 transition-[opacity,backdrop-filter,background-color] duration-200 ease-out",
+        visible ? "bg-slate-900/25 backdrop-blur-sm opacity-100" : "bg-slate-900/0 backdrop-blur-none opacity-0",
+      ].join(" ")}
       onClick={() => !busy && onCancel()}
     >
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        className="glass-modal rounded-3xl w-full max-w-lg flex flex-col overflow-hidden"
+        className={[
+          "glass-modal rounded-3xl w-full max-w-lg flex flex-col overflow-hidden transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+          visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4",
+        ].join(" ")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 py-4 border-b border-white/60 flex items-center justify-between gap-3">
@@ -77,7 +90,7 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
               <AlertTriangle className="w-4 h-4" />
             </div>
             <h2 className="text-[16px] font-bold text-slate-900 truncate">
-              {info.title || "出力先に既存ファイルがあります"}
+              {activeInfo.title || "出力先に既存ファイルがあります"}
             </h2>
           </div>
           <button
@@ -99,7 +112,7 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
           <div className="rounded-xl glass-subtle px-3 py-2 space-y-1">
             <div className="text-[11px] font-semibold text-slate-500">出力フォルダ</div>
             <ScrollablePathText
-              text={info.outputDir}
+              text={activeInfo.outputDir}
               className="text-[12px] font-mono text-slate-900"
             />
           </div>
@@ -110,7 +123,7 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
                 既存のファイル（上書き対象）
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {info.existingFiles.map((name) => (
+                {activeInfo.existingFiles.map((name) => (
                   <span
                     key={name}
                     className="px-2 py-0.5 rounded-lg bg-white/85 border border-amber-300/60 text-[11px] font-mono text-amber-950"
@@ -126,7 +139,7 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
                 連番で保存する場合の出力ファイル
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {info.nextFiles.map((name) => (
+                {activeInfo.nextFiles.map((name) => (
                   <span
                     key={name}
                     className="px-2 py-0.5 rounded-lg bg-white/85 border border-blue-300/50 text-[11px] font-mono text-blue-950"

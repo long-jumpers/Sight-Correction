@@ -119,7 +119,10 @@ export const PointPage: React.FC<PointPageProps> = ({
   return (
     <div className="flex-1 min-h-0 px-5 pb-4 pt-3 flex flex-col gap-3">
       {/* Floating Glass Toolbar */}
-      <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-4 shrink-0">
+      <div
+        style={{ "--reveal-index": 0 } as React.CSSProperties}
+        className="animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-4 shrink-0"
+      >
         <div
           className={`text-[13px] font-semibold truncate ${
             points.length === 4 && !valid
@@ -158,7 +161,10 @@ export const PointPage: React.FC<PointPageProps> = ({
 
       {/* Main Canvas + Right Slim Glass Dock */}
       <div className="flex-1 min-h-0 flex gap-4">
-        <div className="flex-1 min-w-0">
+        <div
+          style={{ "--reveal-index": 1 } as React.CSSProperties}
+          className="animate-box-reveal flex-1 min-w-0"
+        >
           <PointCanvas
             imageUrl={imageUrl}
             imageWidth={imageWidth}
@@ -174,7 +180,10 @@ export const PointPage: React.FC<PointPageProps> = ({
           />
         </div>
 
-        <div className="w-[272px] shrink-0 glass-panel rounded-2xl p-4 flex flex-col justify-between">
+        <div
+          style={{ "--reveal-index": 2 } as React.CSSProperties}
+          className="animate-box-reveal w-[272px] shrink-0 glass-panel rounded-2xl p-4 flex flex-col justify-between"
+        >
           <div>
             <div className="text-[13px] font-bold text-slate-900 mb-2.5">四隅の座標</div>
             <div className="space-y-2">

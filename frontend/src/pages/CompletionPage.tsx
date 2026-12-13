@@ -156,7 +156,10 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
       {/* Left Column (1): Top Preview & Measure Controls | Bottom Output Files (2 files, compact) */}
       <div className="min-h-0 flex flex-col gap-4">
         {/* Top Left: Warped Preview + Test Image Drop + Distance Measure Button */}
-        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5">
+        <div
+          style={{ "--reveal-index": 0 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5"
+        >
           <div className="flex items-center justify-between gap-2 shrink-0">
             <h2 className="text-[14px] font-bold text-slate-900 truncate">
               ホモグラフィ変換プレビュー
@@ -248,7 +251,10 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
         </div>
 
         {/* Bottom Left: Output Files (2 files, compact) */}
-        <div className="glass-panel rounded-2xl p-4 shrink-0 flex flex-col gap-2.5">
+        <div
+          style={{ "--reveal-index": 1 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl p-4 shrink-0 flex flex-col gap-2.5"
+        >
           <div className="flex items-center justify-between shrink-0">
             <h2 className="text-[14px] font-bold text-slate-900">出力ファイル</h2>
             <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-800 border border-emerald-500/25">
@@ -304,7 +310,10 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
       {/* Right Column (2): Homography Evaluation (top) + Matrix H (middle) + Actions (bottom) */}
       <div className="min-h-0 flex flex-col gap-[13px]">
         {/* Top Right: Homography Evaluation (6 cards) */}
-        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3">
+        <div
+          style={{ "--reveal-index": 2 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3"
+        >
           <div className="flex items-center justify-between gap-3 shrink-0">
             <h2 className="text-[14px] font-bold text-slate-900">ホモグラフィ変換の評価</h2>
           </div>
@@ -466,7 +475,10 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
         </div>
 
         {/* Middle Right: Transformation Matrix H */}
-        <div className="glass-panel rounded-2xl p-4 shrink-0">
+        <div
+          style={{ "--reveal-index": 3 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl p-4 shrink-0"
+        >
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-bold text-slate-900">変換行列 H（3 × 3）</h2>
             <button
@@ -488,7 +500,10 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
         </div>
 
         {/* Bottom Right: Navigation Actions */}
-        <div className="glass-panel rounded-2xl px-4 py-3 shrink-0 flex items-center justify-between">
+        <div
+          style={{ "--reveal-index": 4 } as React.CSSProperties}
+          className="animate-box-reveal glass-panel rounded-2xl px-4 py-3 shrink-0 flex items-center justify-between"
+        >
           <button
             type="button"
             onClick={onBackToSettings}
