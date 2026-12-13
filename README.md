@@ -1,6 +1,6 @@
 # Carry-Graphy（キャリブレーション・ホモグラフィ統合アプリ）
 
-カメラキャリブレーションからホモグラフィ行列の作成までをひとつのウィンドウで行うデスクトップアプリです。  
+カメラキャリブレーションからホモグラフィ行列の作成、変換後画像を用いた実寸距離の計測・精度確認までをひとつのウィンドウで行うデスクトップアプリです。  
 UI は **PyWebView + React / TypeScript**（ライト・グラスモーフィズム）で構成されており、ローカル並列解析に加えて **Google Colab ハイブリッド実行（SSH直結 / ノートブック）** にも対応しています。既存のキャリブレーションデータを読み込めば、解析を省略してホモグラフィ作成へ進めます。
 
 ---
@@ -51,62 +51,68 @@ python3 -m venv .venv
 
 ## 操作の流れ
 
-上部フェーズバーで **4 つのメイン工程** の進行状況を確認・移動できます。入力値や直前のパスは自動で記憶され、次回起動時に復元されます。  
-ChArUco ボードを作成したい場合は、ヘッダー右端の **「ボード作成」** ボタンからいつでもサブモーダルを開けます。
+上部フェーズバーで **4 つのメイン工程** の進行状況を確認・移動できます。数値パラメータや Colab 設定、ボード保存先、ファイルダイアログのフォルダ履歴は自動保存されます（動画・画像・解析出力先・読込元などの作業パスは起動ごとに初期化されます）。  
+ヘッダー右側には、いつでも開けるサブ機能ボタンがあります。
+- **「実寸計測・確認」**: 既存の統合ファイル（`homography_bundle.npz` / `.npy`）を読み込んで画像変換と実寸計測を行う専用ページへ切り替えます（メイン工程の入力・進行状況は保持されます）。
+- **「ボード作成」**: ChArUco ボード生成モーダルを開きます。
 
 ### 1. カメラキャリブレーション
 - **動画の読み込み**: 左上のエリアへ動画をドラッグ＆ドロップ（またはクリック選択）すると、先頭フレームのプレビューと解像度・FPS・フレーム数が表示されます。
-- **詳細設定**: ArUco 辞書を選ぶと実際のマーカー見本（ID=0）が表示されます。`stride`・`top_n`・`blur_threshold`・`min_corners`・`low_coverage` はスライダーまたは数値入力で調整できます。
+- **詳細設定**: ArUco 辞書を選ぶと実際のマーカー見本（ID=0）が表示されます。歪み係数 `k3` モード（自動 / 固定 `0`）や、`間引き`・`採用フレーム上限`・`ブレ閾値`・`最小コーナー数`・`低カバレッジ閾値`・`最大スキャンフレーム数`（`0` で全編）をスライダーまたは数値入力で調整できます。
 - **実行方式の切替（ローカル / Colab）**:
   - **ローカル**: 単一シーケンシャル動画デコード + スレッド並列（`ThreadPoolExecutor`）+ 粗検出 ROI クロップで高速に解析します。
   - **Colab**: **「Colab設定」** から **SSH直結（CLI）** または **ノートブック（`colab/launch_colab_server.ipynb`）** を設定し、クラウド環境で解析できます（※OpenCV の ArUco / `calibrateCamera` は CPU で動作するため、GPU より High-RAM / 多 vCPU ランタイムの方が高速になります）。
-- **解析実行・中断・ログ**: **「解析開始」** で実行し、実行中は **「解析を中断」** ボタンで即座に停止できます。左下の **ログ** は明示的に「クリア」を押すまで保持されます。
-- **既存データの読み込み**: 右下の「既存データ」から保存済み `.npz` / `.npy` を読み込んで次へ進めます。キャリブレーション完了・読込時に、ホモグラフィ出力先は自動でキャリブレーションと同じフォルダに設定されます（後から変更可能）。
+- **解析実行・中断・ログ**: 出力フォルダを指定して **「解析開始」** で実行します（出力先に既存ファイルがある場合は「上書き / 連番で保存 / キャンセル」の確認モーダルが表示されます）。実行中は **「解析を中断」** で即座に停止でき、左下の **ログ** は「クリア」を押すまで保持されます。
+- **既存データの読み込み**: 右下の「既存データ」から保存済み `.npz` / `.npy` を読み込んでフェーズ 2 へ進めます（参照ダイアログでの選択・ドロップ・Enter キーで即読み込み＆スキップが可能）。キャリブレーション完了・読込時に、ホモグラフィの出力フォルダは自動で同じフォルダに設定されます。
 
 ### 2. ホモグラフィ設定
-- 適用中のキャリブレーション情報（解像度・再投影誤差 RMSE 評価：良好 `< 0.05%` / 標準 `<= 0.10%` / 注意 `> 0.10%`［画像幅比］・焦点距離・主点）を確認できます。
-- 左エリアへ基準画像をドラッグ＆ドロップ（またはクリック選択）するとサムネイルが表示されます。
-- 基準画像とキャリブレーションの解像度が異なる場合は、どちらの解像度に合わせるかインラインで選択できます。
-- 平面の実寸（幅・高さ m）と出力先 `.npy` を指定して次へ進むか、既存のホモグラフィ `.npy` / `.npz` を読み込んで完了画面へ進めます。
+- **基準画像と実寸設定（左カラム）**: 左上に基準画像をドラッグ＆ドロップ（またはクリック選択）してプレビューを表示し、左下に基準平面の実寸（幅・高さ m）を入力します（入力比に応じた長方形プレビューも表示）。
+- **適用中のキャリブレーション評価（右カラム）**: 解像度・理論水平画角（HFOV）、再投影誤差（RMSE）、焦点距離・縦横ズレ、主点・中心ズレ、放射歪みの単調性、接線歪み 端シフト量、歪み係数（`k1, k2, p1, p2, k3`）の診断結果を確認できます。
+- **歪み補正画像の保存**: 基準画像を選択した状態で、適用中キャリブレーションのフッターにある **「歪み補正画像を保存」** から `<元画像名>_undistorted.png` を保存できます（初期フォルダはキャリブレーション行列と同じ階層）。
+- **解像度合わせ**: 基準画像とキャリブレーションの解像度が異なる場合は、「センサー中央クロップ（アスペクト比維持）」（アスペクト比が異なる場合）やどちらの解像度に合わせるかを選択できます。
 
 ### 3. 四隅の選択
 - 四隅を **「左下 → 右下 → 右上 → 左上」** の順に左クリックして指定します。
-- **右クリック＋ドラッグ** で拡大画像を移動できます（頂点ドラッグ移動や、選択中頂点の矢印キー `1px` / `Shift+矢印 0.1px` 微調整にも対応）。
+- **左または右クリック＋ドラッグ** で拡大画像を移動できます（頂点ドラッグ移動や、選択中頂点の矢印キー `1px` / `Shift+矢印 0.1px` 微調整にも対応）。
 - ホイールまたは上部ボタンで **最大 30 倍** までズームでき、高倍率時はピクセル境界が鮮明に表示されます。
 - **拡大ルーペ** はメインキャンバスの倍率に連動してさらに細かく拡大表示され、カーソルが右上に近づくと自動で左上へ退避します。
+- 選択完了後、**「行列を算出して保存」** でフェーズ 4 へ進みます（出力フォルダに既存ファイルがある場合は確認モーダルが表示されます）。
 
 ### 4. 行列出力（完了）
-- **ホモグラフィ変換プレビュー**: 選択した四隅の実寸比率に基づいて画像全体を正面視点へ変換したプレビューを表示します。**「変換後画像を保存」** から PNG / JPEG として保存できます。
-- **変換行列 H（3 × 3）**: ワンクリックでコピーできます。
-- **出力ファイル**: 保存フォルダをエクスプローラーで開けます。
+- **ホモグラフィ変換プレビュー**: 選択した四隅の実寸・行列スケールに基づいて画像全体を正面視点へ変換したプレビューを表示します。別の確認用画像をドラッグ＆ドロップ／選択して同じ行列を適用することもでき、右上の **「画像を保存」** から PNG / JPEG で保存できます。
+- **2点間の距離を計測**: **「2点間の距離を計測」** から計測モーダルを開き、変換後画像上で 2 点をクリックして実寸距離（`m`、`ΔX` / `ΔY`）を複数本計測できます（自動保存・番号順一覧・頂点ドラッグ／矢印微調整・ズーム／ルーペ・一覧コピー対応）。
+- **ホモグラフィ変換の評価（6 指標）**: 変換後画像スケール（`mm/px`）・変換後の視野サイズ・遠近比 / スケール比・カメラの斜め度・基準平面の画面占有率・変換の健全性を確認できます。
+- **変換行列 H（3 × 3）・出力ファイル**: 行列をワンクリックでコピーでき、**「保存フォルダを開く」** から出力先をエクスプローラーで開けます。
+
+### 実寸計測・確認（専用ページ）
+- ヘッダー右上の **「実寸計測・確認」** からいつでも開けます（左上の **「戻る」** で元の工程に戻ります）。
+- 統合ファイル（`homography_bundle.npz` / `.npy`）と確認用画像を読み込み／ドラッグ＆ドロップで連続差し替えしながら、複数線分の距離計測、変換後画像の保存、**キャリブ診断**・**ホモグラフィ診断**モーダルの確認を行えます。
 
 ---
 
 ## 出力ファイル仕様
 
-既定ではプロジェクト直下の `統合結果/` フォルダーに保存されます（画面から変更可能）。
-
 - **ChArUco ボード（サブツール）**
-  - `charuco_board.png`（既定 300 dpi。印刷時は「用紙サイズに合わせる」をオフにして 100% で印刷してください）
-- **キャリブレーション結果**
-  - `calibration/calibration.npz`: `camera_matrix`, `distortion_coefficients`, `image_size`, `rmse`
-  - `calibration/calibration_summary.txt`: 解像度・RMSE・カメラ行列・歪み定数の確認用テキスト
-- **ホモグラフィ結果**（既定ではキャリブレーションと同じ出力フォルダに保存）
-  - `homography_matrix.npy`: ホモグラフィ行列（3×3 `float64` 配列）
-  - `homography_matrix.txt`: 行列・変換条件・座標対応・カメラ情報・Python サンプルコードの確認用テキスト
-  - `homography_bundle.npz`: 他アプリ連携用の統合 NPZ アーカイブ（`homography_matrix`, `homography_matrix_inv`, `homography_matrix_normalized`, `image_points_undistorted_px`, `plane_points_m`, `plane_size_m`, `image_size`, `camera_matrix`, `undistort_camera_matrix`, `calibration_camera_matrix`, `distortion_coefficients`, `calibration_image_size`, `metadata_json`）
+  - `統合結果/charuco_board.png`（既定 300 dpi・保存先変更可。印刷時は「用紙サイズに合わせる」をオフにして 100% で印刷してください）
+- **キャリブレーション途中出力**（任意の出力フォルダ内）
+  - `calibration.npz`: `camera_matrix`, `distortion_coefficients`, `image_size`, `rmse`（連番時は `calibration_2.npz` など）
+  - `calibration_summary.txt`: 解像度・RMSE・診断指標・カメラ行列・歪み係数の確認用テキスト
+- **ホモグラフィ完了時の最終出力（2 ファイル統合）**
+  - ホモグラフィ算出が完了すると、同一フォルダにあった単体の `calibration*.npz` / `calibration_summary*.txt` は自動で整理削除され、最終的に以下の **2 ファイルのみ** が残ります。
+  - `homography_bundle.npz`: 外部連携用の統合 NPZ アーカイブ（`homography_matrix`, `homography_matrix_inv`, `homography_matrix_normalized`, `image_points_undistorted_px`, `plane_points_m`, `plane_size_m`, `image_size`, `camera_matrix`, `undistort_camera_matrix`, `calibration_camera_matrix`, `distortion_coefficients`, `calibration_image_size`, `metadata_json`, 任意で `rmse`）
+  - `homography_bundle.txt`: 行列・ホモグラフィ診断・キャリブレーション診断・変換条件・座標対応・カメラ情報・Python サンプルコードの統合テキスト
 
 ```python
 # 外部スクリプトでの読み込み・座標変換例（OpenCV ピクセル中心原点 (0.0, 0.0) 規約）
 import cv2, numpy as np
 
-H = np.load("homography_matrix.npy", allow_pickle=False)  # (3, 3) float64
 bundle = np.load("homography_bundle.npz", allow_pickle=False)
-K = bundle["camera_matrix"]
-P = bundle["undistort_camera_matrix"]
-dist = bundle["distortion_coefficients"]
+H = bundle["homography_matrix"]           # (3, 3) float64
+K = bundle["camera_matrix"]               # (3, 3) float64
+P = bundle["undistort_camera_matrix"]     # (3, 3) float64
+dist = bundle["distortion_coefficients"]  # (N,) float64
 
-pts_raw = np.array([[[u, v]]], dtype=np.float64)
+pts_raw = np.array([[[u, v]]], dtype=np.float64)  # 元画像(歪みあり)の座標
 pts_undist = cv2.undistortPoints(pts_raw, K, dist, P=P)
 pts_meter = cv2.perspectiveTransform(pts_undist, H)
 ```
@@ -120,18 +126,19 @@ pts_meter = cv2.perspectiveTransform(pts_undist, H)
 - `requirements.txt`: ローカル実行用の依存パッケージ（`numpy`, `opencv-contrib-python`, `pywebview`, `requests`）
 - `carry_graphy/core/`: UI 非依存の計算・入出力コア
   - `calibration.py`: ChArUco 動画キャリブレーションエンジン（並列スキャン・2段階粗検出対応）
-  - `calibration_io.py`: キャリブレーション `.npz`/`.npy`/`.json` の読込・検証・RMSE 評価・TXT 出力
+  - `calibration_io.py`: キャリブレーション `.npz`/`.npy`/`.json` の読込・検証・診断評価（RMSE・HFOV・歪み等）・TXT 出力
   - `board.py`: ChArUco ボード画像の生成・保存
-  - `homography.py`: 解像度合わせ・ホモグラフィ計算・変換プレビュー・`.npy`/`.txt`/`homography_bundle.npz` 出力
-  - `settings.py`: 設定値・パス履歴の自動保存（`settings.json`）
+  - `homography.py`: 解像度合わせ・ホモグラフィ計算・6項目診断・実寸スケールワープ・`homography_bundle.npz`/`.txt` 出力
+  - `settings.py`: 設定値・ダイアログフォルダ履歴の自動保存（`settings.json`）
 - `carry_graphy/web_ui/`: PyWebView ホスト & API ブリッジ
-  - `app.py`: ウィンドウ管理・ネイティブ D&D ハンドリング
+  - `app.py`: 最大化ウィンドウ管理・ネイティブ D&D ハンドリング
   - `api_bridge.py`: JS ↔ Python RPC ブリッジ
   - `image_server.py`: 歪み補正画像・プレビュー配信用ローカル HTTP サーバー
   - `colab_client.py` / `colab_cli_launcher.py`: Google Colab REST/SSE クライアントおよび SSH ポートフォワード管理
 - `frontend/`: React 18 + TypeScript + Vite + Tailwind CSS フロントエンド（`dist/` にビルド済みアセットを同梱）
 - `colab_server/`: Google Colab 上で動作する FastAPI キャリブレーションワーカー
 - `colab/launch_colab_server.ipynb`: Google Colab 手動接続用ノートブック
+- `tests/`: コア計算・I/O の回帰テスト（`test_core_regression.py`）
 
 ---
 
