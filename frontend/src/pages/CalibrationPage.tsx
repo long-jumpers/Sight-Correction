@@ -491,17 +491,17 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
 
             <div className="shrink-0 rounded-xl glass-subtle px-3.5 py-3 flex flex-col justify-center">
               <div className="text-[11px] font-semibold text-slate-600">歪み係数 k3</div>
-              <div className="mt-1.5 inline-flex rounded-xl bg-white/60 border border-white/80 p-0.5 gap-0.5">
+              <div className="mt-1.5 inline-flex items-center rounded-xl bg-slate-200/75 border border-slate-300/60 p-1 gap-1">
                 <button
                   type="button"
                   disabled={busy}
                   title="和集合カバレッジに応じて k3 固定を自動判定"
                   onClick={() => onChangeCalibration({ k3_mode: "auto" })}
                   className={[
-                    "btn-compact px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all duration-150 disabled:opacity-55",
+                    "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
                     calibration.k3_mode !== "fixed"
-                      ? "bg-white text-slate-900 shadow-sm"
-                      : "text-slate-600 hover:text-slate-900",
+                      ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                      : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
                   ].join(" ")}
                 >
                   自動
@@ -512,10 +512,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                   title="k3 を常に 0 で固定 (CALIB_FIX_K3)"
                   onClick={() => onChangeCalibration({ k3_mode: "fixed" })}
                   className={[
-                    "btn-compact px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all duration-150 disabled:opacity-55",
+                    "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
                     calibration.k3_mode === "fixed"
-                      ? "bg-white text-blue-700 shadow-sm"
-                      : "text-slate-600 hover:text-slate-900",
+                      ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                      : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
                   ].join(" ")}
                 >
                   固定 (0)
@@ -686,16 +686,16 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
         {/* 4. Run Controls + Progress Bar */}
         <div className="glass-panel rounded-2xl p-4 shrink-0 flex flex-col justify-between gap-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-xl glass-subtle p-1 gap-1">
+            <div className="inline-flex items-center rounded-xl bg-slate-200/75 border border-slate-300/60 p-1 gap-1">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => onChangeColab({ mode: "local" })}
                 className={[
-                  "px-3 py-1 rounded-lg text-[12px] font-semibold transition-all duration-150",
+                  "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
                   !isColab
-                    ? "bg-white text-slate-900 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900",
+                    ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
                 ].join(" ")}
               >
                 ローカル
@@ -705,10 +705,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 disabled={busy}
                 onClick={() => onChangeColab({ mode: lastColabSubModeRef.current })}
                 className={[
-                  "px-3 py-1 rounded-lg text-[12px] font-semibold transition-all duration-150",
+                  "btn-segment px-3.5 py-1.5 rounded-lg text-[12px] font-semibold whitespace-nowrap transition-colors duration-150 disabled:opacity-55",
                   isColab
-                    ? "bg-white text-blue-700 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900",
+                    ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
                 ].join(" ")}
               >
                 Colab

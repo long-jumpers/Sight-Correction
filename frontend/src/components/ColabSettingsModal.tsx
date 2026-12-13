@@ -176,15 +176,15 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
         </div>
 
         <div className="p-6 space-y-5">
-          <div className="inline-flex rounded-xl glass-subtle p-1 gap-1">
+          <div className="inline-flex items-center rounded-xl bg-slate-200/75 border border-slate-300/60 p-1 gap-1">
             <button
               type="button"
               onClick={() => handleSelectTab("colab_ssh")}
               className={[
-                "px-4 py-1.5 rounded-lg text-[13px] font-semibold transition-all duration-150",
+                "btn-segment px-4 py-1.5 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-colors duration-150",
                 tab === "colab_ssh"
-                  ? "bg-white text-slate-900 shadow-sm"
-                  : "text-slate-600 hover:text-slate-900",
+                  ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                  : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
               ].join(" ")}
             >
               SSH直結 (CLI)
@@ -193,10 +193,10 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
               type="button"
               onClick={() => handleSelectTab("colab_notebook")}
               className={[
-                "px-4 py-1.5 rounded-lg text-[13px] font-semibold transition-all duration-150",
+                "btn-segment px-4 py-1.5 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-colors duration-150",
                 tab === "colab_notebook"
-                  ? "bg-white text-slate-900 shadow-sm"
-                  : "text-slate-600 hover:text-slate-900",
+                  ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm"
+                  : "text-slate-700 hover:text-slate-900 hover:bg-white/60",
               ].join(" ")}
             >
               ノートブック (.ipynb)

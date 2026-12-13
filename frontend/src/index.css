@@ -108,17 +108,24 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
     outline: none;
   }
 
-  button:not(:disabled):not(.btn-dropzone):not(.btn-phase-active):not(.btn-wide):not(.btn-inline):not(.btn-compact):hover {
+  button:not(:disabled):not(.btn-dropzone):not(.btn-phase-active):not(.btn-wide):not(.btn-inline):not(.btn-compact):not(.btn-segment):hover {
     transform: translateY(-1px) scale(1.035);
     filter: brightness(1.04);
     box-shadow: 0 6px 18px rgba(37, 99, 235, 0.16);
   }
 
-  button:not(:disabled):not(.btn-dropzone):not(.btn-phase-active):not(.btn-wide):not(.btn-inline):not(.btn-compact):active {
+  button:not(:disabled):not(.btn-dropzone):not(.btn-phase-active):not(.btn-wide):not(.btn-inline):not(.btn-compact):not(.btn-segment):active {
     transform: translateY(0px) scale(0.955);
     filter: brightness(0.96);
     box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
     transition-duration: 70ms;
+  }
+
+  button.btn-segment:not(:disabled):hover,
+  button.btn-segment:not(:disabled):active {
+    transform: none;
+    filter: none;
+    box-shadow: none;
   }
 
   button.btn-compact:not(:disabled):hover {
