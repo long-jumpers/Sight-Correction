@@ -200,7 +200,10 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
           onClick={(e) => e.stopPropagation()}
         >
           {/* Top Toolbar */}
-          <div className="px-5 py-3 border-b border-white/75 flex items-center justify-between gap-4 shrink-0">
+          <div
+            style={{ "--reveal-index": 0 } as React.CSSProperties}
+            className="animate-box-reveal px-5 py-3 border-b border-white/75 flex items-center justify-between gap-4 shrink-0"
+          >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-600 flex items-center justify-center shrink-0">
                 <Ruler className="w-4 h-4" />
@@ -251,7 +254,10 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
 
           {/* Body: MeasureCanvas + Right Measurement Dock */}
           <div className="flex-1 min-h-0 p-4 flex gap-4">
-            <div className="flex-1 min-w-0">
+            <div
+              style={{ "--reveal-index": 1 } as React.CSSProperties}
+              className="animate-box-reveal flex-1 min-w-0"
+            >
               <MeasureCanvas
                 imageUrl={imageUrl}
                 imageWidth={imageWidth}
@@ -270,7 +276,10 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
               />
             </div>
 
-            <div className="w-[290px] shrink-0 bg-white/65 border border-white/85 shadow-sm rounded-2xl p-4 flex flex-col gap-3 min-h-0">
+            <div
+              style={{ "--reveal-index": 2 } as React.CSSProperties}
+              className="animate-box-reveal w-[290px] shrink-0 bg-white/65 border border-white/85 shadow-sm rounded-2xl p-4 flex flex-col gap-3 min-h-0"
+            >
               {/* Top Card: Selected Segment */}
               <div className="rounded-xl glass-subtle p-3 space-y-2 shrink-0">
                 <div className="flex items-center justify-between gap-2">

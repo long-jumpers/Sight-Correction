@@ -7,7 +7,7 @@ import {
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
-import { MeasureSegment } from "../components/MeasureCanvas";
+import { MeasureSegment, preloadMeasureImage } from "../components/MeasureCanvas";
 import { MeasureModal } from "../components/MeasureModal";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
 
@@ -69,6 +69,12 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
   useEffect(() => {
     setTestImagePath("");
   }, [completion.output_path, completion.matrix_text]);
+
+  useEffect(() => {
+    if (previewUrl) {
+      preloadMeasureImage(previewUrl);
+    }
+  }, [previewUrl]);
 
   const applyTestImage = async (path: string) => {
     const trimmed = path.trim();
@@ -194,8 +200,6 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
               "btn-dropzone group flex-1 min-h-[140px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden transition-all duration-150 cursor-pointer",
               dragImage
                 ? "border-blue-500 bg-blue-500/10"
-                : hasPreview
-                ? "border-slate-400/30 bg-[#16181D] hover:border-blue-400"
                 : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
             ].join(" ")}
           >

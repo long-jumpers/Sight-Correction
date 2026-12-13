@@ -36,6 +36,79 @@ interface MeasureCanvasProps {
 
 type DecodedSource = ImageBitmap | HTMLImageElement;
 
+const MAX_DECODED_CACHE = 4;
+const decodedSourceCache = new Map<string, DecodedSource>();
+const pendingDecodeCache = new Map<string, Promise<DecodedSource>>();
+
+function closeIfBitmap(src: DecodedSource | null | undefined) {
+  if (src && typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap) {
+    src.close();
+  }
+}
+
+function cacheDecodedSource(url: string, decoded: DecodedSource) {
+  if (decodedSourceCache.has(url)) {
+    decodedSourceCache.delete(url);
+  }
+  decodedSourceCache.set(url, decoded);
+  while (decodedSourceCache.size > MAX_DECODED_CACHE) {
+    const oldestKey = decodedSourceCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = decodedSourceCache.get(oldestKey);
+    decodedSourceCache.delete(oldestKey);
+    closeIfBitmap(oldest);
+  }
+}
+
+function loadAndDecodeImage(url: string): Promise<DecodedSource> {
+  const cached = decodedSourceCache.get(url);
+  if (cached) return Promise.resolve(cached);
+  const existing = pendingDecodeCache.get(url);
+  if (existing) return existing;
+
+  const task = (
+    typeof createImageBitmap === "function"
+      ? fetch(url)
+          .then((res) => {
+            if (!res.ok) throw new Error("Failed to fetch image");
+            return res.blob();
+          })
+          .then((blob) => createImageBitmap(blob))
+          .catch(
+            () =>
+              new Promise<DecodedSource>((resolve, reject) => {
+                const fallback = new Image();
+                fallback.crossOrigin = "anonymous";
+                fallback.onload = () => resolve(fallback);
+                fallback.onerror = () => reject(new Error("Failed to load image"));
+                fallback.src = url;
+              })
+          )
+      : new Promise<DecodedSource>((resolve, reject) => {
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.onload = () => resolve(img);
+          img.onerror = () => reject(new Error("Failed to load image"));
+          img.src = url;
+        })
+  )
+    .then((decoded) => {
+      cacheDecodedSource(url, decoded);
+      return decoded;
+    })
+    .finally(() => {
+      pendingDecodeCache.delete(url);
+    });
+
+  pendingDecodeCache.set(url, task);
+  return task;
+}
+
+export function preloadMeasureImage(url: string): void {
+  if (!url) return;
+  void loadAndDecodeImage(url).catch(() => {});
+}
+
 function distToSegment(
   px: number,
   py: number,
@@ -70,8 +143,11 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imgRef = useRef<DecodedSource | null>(null);
-  const [imgStatus, setImgStatus] = useState<"loading" | "ready" | "error">("loading");
+  const initialCached = imageUrl ? decodedSourceCache.get(imageUrl) ?? null : null;
+  const imgRef = useRef<DecodedSource | null>(initialCached);
+  const [imgStatus, setImgStatus] = useState<"loading" | "ready" | "error">(
+    initialCached ? "ready" : "loading"
+  );
 
   // Mutable state ref so draw() / scheduleDraw() never recreate or retrigger image loading
   const stateRef = useRef({
@@ -448,29 +524,18 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     scheduleDraw();
   }, [segments, draftStart, selected, loupeEnabled, imgStatus, scheduleDraw]);
 
-  // Load & decode image ONLY when imageUrl changes (identical to PointCanvas)
+  // Load & decode image ONLY when imageUrl changes (uses pre-decoded cache when available)
   useEffect(() => {
     let cancelled = false;
-    const prev = imgRef.current;
-    imgRef.current = null;
-    if (prev && typeof ImageBitmap !== "undefined" && prev instanceof ImageBitmap) {
-      prev.close();
-    }
 
     if (!imageUrl) {
+      imgRef.current = null;
       setImgStatus("loading");
       return;
     }
 
-    setImgStatus("loading");
-
     const onReady = (decoded: DecodedSource) => {
-      if (cancelled) {
-        if (typeof ImageBitmap !== "undefined" && decoded instanceof ImageBitmap) {
-          decoded.close();
-        }
-        return;
-      }
+      if (cancelled) return;
       imgRef.current = decoded;
       const v = viewRef.current;
       v.fitScale = Math.min(
@@ -484,37 +549,24 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
       scheduleDraw();
     };
 
-    if (typeof createImageBitmap === "function") {
-      fetch(imageUrl)
-        .then((res) => {
-          if (!res.ok) throw new Error("Failed to fetch image");
-          return res.blob();
-        })
-        .then((blob) => createImageBitmap(blob))
-        .then(onReady)
-        .catch(() => {
-          if (cancelled) return;
-          const fallback = new Image();
-          fallback.crossOrigin = "anonymous";
-          fallback.onload = () => onReady(fallback);
-          fallback.onerror = () => !cancelled && setImgStatus("error");
-          fallback.src = imageUrl;
-        });
-    } else {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => onReady(img);
-      img.onerror = () => !cancelled && setImgStatus("error");
-      img.src = imageUrl;
+    const cached = decodedSourceCache.get(imageUrl);
+    if (cached) {
+      onReady(cached);
+      return () => {
+        cancelled = true;
+      };
     }
+
+    imgRef.current = null;
+    setImgStatus("loading");
+    loadAndDecodeImage(imageUrl)
+      .then(onReady)
+      .catch(() => {
+        if (!cancelled) setImgStatus("error");
+      });
 
     return () => {
       cancelled = true;
-      const current = imgRef.current;
-      imgRef.current = null;
-      if (current && typeof ImageBitmap !== "undefined" && current instanceof ImageBitmap) {
-        current.close();
-      }
     };
   }, [imageUrl, imageWidth, imageHeight, clampPan, scheduleDraw]);
 
