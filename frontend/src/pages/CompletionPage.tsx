@@ -1,6 +1,12 @@
-import React, { useState } from "react";
-import { Check, Copy, Download, FolderOpen, Image as ImageIcon } from "lucide-react";
-import { DiagnosticStatus, HomographyCompletion, waitForApi } from "../api/bridge";
+import React, { useEffect, useState } from "react";
+import { Check, Copy, Download, FolderOpen, Image as ImageIcon, Ruler } from "lucide-react";
+import {
+  DiagnosticStatus,
+  HomographyCompletion,
+  subscribeFileDrops,
+  waitForApi,
+} from "../api/bridge";
+import { MeasureModal } from "../components/MeasureModal";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
 
 interface CompletionPageProps {
@@ -9,6 +15,8 @@ interface CompletionPageProps {
   onBackToSettings: () => void;
   onReselectPoints?: () => void;
 }
+
+const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"];
 
 const DIAG_BADGE_STYLES: Record<DiagnosticStatus, string> = {
   good: "bg-emerald-500/15 text-emerald-800 border-emerald-500/30",
@@ -35,8 +43,50 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [savingImg, setSavingImg] = useState(false);
+  const [applyingImg, setApplyingImg] = useState(false);
   const [dragImage, setDragImage] = useState(false);
   const [testImagePath, setTestImagePath] = useState("");
+  const [previewUrl, setPreviewUrl] = useState(completion.warped_preview_url || "");
+  const [warpedScale, setWarpedScale] = useState(completion.diagnostics?.warped_scale ?? null);
+  const [measureOpen, setMeasureOpen] = useState(false);
+
+  useEffect(() => {
+    setPreviewUrl(completion.warped_preview_url || "");
+    setWarpedScale(completion.diagnostics?.warped_scale ?? null);
+    setTestImagePath("");
+  }, [completion]);
+
+  const applyTestImage = async (path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    setTestImagePath(trimmed);
+    setApplyingImg(true);
+    try {
+      const api = await waitForApi();
+      const res = await api.apply_homography_to_image(trimmed);
+      if (!res.ok || !res.warped_preview_url || !res.warped_scale) {
+        onNotify(res.error || "変換プレビューの生成に失敗しました。", "warning");
+        return;
+      }
+      setPreviewUrl(res.warped_preview_url);
+      setWarpedScale(res.warped_scale);
+      onNotify("確認用画像へ歪み補正・ホモグラフィ変換を適用しました", "success");
+    } finally {
+      setApplyingImg(false);
+    }
+  };
+
+  useEffect(() => {
+    return subscribeFileDrops((paths) => {
+      for (const p of paths) {
+        const low = p.toLowerCase();
+        if (IMAGE_EXTS.some((ext) => low.endsWith(ext))) {
+          void applyTestImage(p);
+          return;
+        }
+      }
+    });
+  }, []);
 
   const handleOpenFolder = async () => {
     const api = await waitForApi();
@@ -48,7 +98,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
     const api = await waitForApi();
     const res = await api.pick_file("image", testImagePath);
     if (res.ok && !res.cancelled && res.path) {
-      setTestImagePath(res.path);
+      await applyTestImage(res.path);
     }
   };
 
@@ -80,16 +130,19 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
     }
   };
 
-  const hasPreview = Boolean(!completion.loaded && completion.warped_preview_url);
+  const hasPreview = Boolean(previewUrl);
+  const canMeasure = Boolean(hasPreview && warpedScale && warpedScale.mm_per_px > 0);
   const diag = completion.diagnostics;
+  const isLegacyNpyLoaded =
+    completion.loaded && completion.output_path.toLowerCase().endsWith(".npy");
 
   return (
     <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[1fr_2fr] gap-4">
-      {/* Left Column (1): Top Preview / Test Image Drop | Bottom Output Files */}
+      {/* Left Column (1): Top Preview & Measure Controls | Bottom Output Files (2 files, compact) */}
       <div className="min-h-0 flex flex-col gap-4">
-        {/* Top Left: Warped Preview or Image Drop (same height ratio as Page 1 & 2) */}
+        {/* Top Left: Warped Preview + Test Image Drop + Distance Measure Button */}
         <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 shrink-0">
             <h2 className="text-[14px] font-bold text-slate-900 truncate">
               ホモグラフィ変換プレビュー
             </h2>
@@ -106,6 +159,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
 
           <button
             type="button"
+            disabled={applyingImg}
             onClick={() => void handlePickTestImage()}
             onDragOver={(e) => {
               e.preventDefault();
@@ -116,10 +170,10 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
               e.preventDefault();
               setDragImage(false);
               const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
-              if (f?.path) setTestImagePath(f.path);
+              if (f?.path) void applyTestImage(f.path);
             }}
             className={[
-              "btn-dropzone group flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden transition-all duration-150 cursor-pointer",
+              "btn-dropzone group flex-1 min-h-[140px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden transition-all duration-150 cursor-pointer",
               dragImage
                 ? "border-blue-500 bg-blue-500/10"
                 : hasPreview
@@ -127,9 +181,11 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
                 : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
             ].join(" ")}
           >
-            {hasPreview ? (
+            {applyingImg ? (
+              <div className="text-[13px] font-medium text-slate-600">変換プレビューを生成中...</div>
+            ) : hasPreview ? (
               <img
-                src={completion.warped_preview_url}
+                src={previewUrl}
                 alt="ホモグラフィ変換プレビュー"
                 className="max-h-full max-w-full object-contain rounded-lg shadow-sm"
               />
@@ -149,19 +205,35 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
             )}
           </button>
 
-          <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
+          <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2 shrink-0">
             <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
             <ScrollablePathInput
               value={testImagePath}
               onChange={(e) => setTestImagePath(e.target.value)}
-              placeholder="確認用画像のパス（未実装）"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && testImagePath.trim()) {
+                  e.preventDefault();
+                  void applyTestImage(testImagePath);
+                }
+              }}
+              placeholder="別画像で確認する場合はドロップまたは選択"
               className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none"
             />
           </div>
+
+          <button
+            type="button"
+            disabled={!canMeasure}
+            onClick={() => setMeasureOpen(true)}
+            className="btn-wide shrink-0 w-full inline-flex items-center justify-center gap-2 py-2 rounded-xl bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-900 border border-white/85 shadow-sm disabled:opacity-45"
+          >
+            <Ruler className="w-3.5 h-3.5 text-blue-600" />
+            2点間の距離を計測
+          </button>
         </div>
 
-        {/* Bottom Left: Output Files (same height ratio as Page 1 & 2) */}
-        <div className="glass-panel rounded-2xl p-4 h-[44%] min-h-[190px] flex flex-col justify-between gap-2.5">
+        {/* Bottom Left: Output Files (2 files, compact) */}
+        <div className="glass-panel rounded-2xl p-4 shrink-0 flex flex-col gap-2.5">
           <div className="flex items-center justify-between shrink-0">
             <h2 className="text-[14px] font-bold text-slate-900">出力ファイル</h2>
             <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-800 border border-emerald-500/25">
@@ -169,22 +241,12 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
             </span>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-0.5">
-            <div className="rounded-xl glass-subtle px-3 py-2 min-w-0">
-              <div className="text-[10px] font-semibold text-slate-500">
-                {completion.loaded ? "読込元 (.npy / .npz)" : "ホモグラフィ行列 (.npy)"}
-              </div>
-              <ScrollablePathText
-                text={completion.output_path}
-                className="text-[12px] font-mono text-slate-900 mt-0.5"
-              />
-            </div>
-
-            {(!completion.loaded || completion.txt_exists) && (
+          <div className="space-y-2">
+            {isLegacyNpyLoaded && (
               <div className="rounded-xl glass-subtle px-3 py-2 min-w-0">
-                <div className="text-[10px] font-semibold text-slate-500">確認用テキスト (.txt)</div>
+                <div className="text-[10px] font-semibold text-slate-500">読込元 (.npy)</div>
                 <ScrollablePathText
-                  text={completion.txt_path}
+                  text={completion.output_path}
                   className="text-[12px] font-mono text-slate-900 mt-0.5"
                 />
               </div>
@@ -193,10 +255,20 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
             {(!completion.loaded || completion.bundle_exists) && (
               <div className="rounded-xl glass-subtle px-3 py-2 min-w-0">
                 <div className="text-[10px] font-semibold text-slate-500">
-                  他アプリ連携用 統合ファイル (.npz)
+                  統合ファイル (.npz)
                 </div>
                 <ScrollablePathText
-                  text={completion.bundle_path}
+                  text={completion.bundle_path || completion.output_path}
+                  className="text-[12px] font-mono text-slate-900 mt-0.5"
+                />
+              </div>
+            )}
+
+            {(!completion.loaded || completion.txt_exists) && (
+              <div className="rounded-xl glass-subtle px-3 py-2 min-w-0">
+                <div className="text-[10px] font-semibold text-slate-500">確認用テキスト (.txt)</div>
+                <ScrollablePathText
+                  text={completion.txt_path}
                   className="text-[12px] font-mono text-slate-900 mt-0.5"
                 />
               </div>
@@ -231,14 +303,14 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
               <div className="font-mono font-bold text-[15px] text-slate-900 tabular-nums">
                 {(() => {
                   const mmPerPx =
-                    diag?.warped_scale?.mm_per_px ?? diag?.resolution.center_mm_per_px ?? null;
+                    warpedScale?.mm_per_px ?? diag?.resolution.center_mm_per_px ?? null;
                   return mmPerPx != null ? `${mmPerPx.toFixed(2)} mm/px` : "—";
                 })()}
               </div>
               <div className="text-[11px] font-mono text-slate-600 tabular-nums truncate">
-                {diag?.warped_scale
-                  ? `${diag.warped_scale.width_px} × ${diag.warped_scale.height_px} px${
-                      diag.warped_scale.clamped ? "（上限調整）" : ""
+                {warpedScale
+                  ? `${warpedScale.width_px} × ${warpedScale.height_px} px${
+                      warpedScale.clamped ? "（上限調整）" : ""
                     }`
                   : diag?.resolution.center_mm_per_px != null
                   ? "画像未生成"
@@ -420,6 +492,18 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
           )}
         </div>
       </div>
+
+      {canMeasure && warpedScale && (
+        <MeasureModal
+          open={measureOpen}
+          imageUrl={previewUrl}
+          imageWidth={warpedScale.width_px}
+          imageHeight={warpedScale.height_px}
+          mmPerPx={warpedScale.mm_per_px}
+          onNotify={onNotify}
+          onClose={() => setMeasureOpen(false)}
+        />
+      )}
     </div>
   );
 };

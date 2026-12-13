@@ -322,6 +322,17 @@ type PyWebViewApi = {
   save_warped_image: (
     target_path_str?: string
   ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
+  apply_homography_to_image: (image_path_str: string) => Promise<{
+    ok: boolean;
+    error?: string;
+    warped_preview_url?: string;
+    warped_scale?: {
+      mm_per_px: number;
+      width_px: number;
+      height_px: number;
+      clamped: boolean;
+    };
+  }>;
 };
 
 declare global {

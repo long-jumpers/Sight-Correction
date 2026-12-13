@@ -497,7 +497,7 @@ export const App: React.FC = () => {
         <div className="absolute -bottom-28 left-1/3 w-[420px] h-[420px] rounded-full bg-pink-200/45 blur-3xl" />
       </div>
 
-      <div className="relative z-10 flex-1 min-h-0 flex flex-col">
+      <div className="app-main-surface relative z-10 flex-1 min-h-0 flex flex-col">
         <PhaseHeader
           phases={PHASES}
           currentPhase={currentPhase}

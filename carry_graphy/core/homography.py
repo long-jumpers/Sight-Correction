@@ -12,39 +12,40 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .calibration_io import evaluate_calibration_diagnostics
+
 POINT_LABELS = ("左下", "右下", "右上", "左上")
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
 HOMOGRAPHY_FILE_EXTENSIONS = (".npy", ".npz")
 HOMOGRAPHY_BUNDLE_FILENAME = "homography_bundle.npz"
 
 
-def homography_output_paths(output_dir: Path, suffix: str = "") -> tuple[Path, Path, Path]:
-    """Return ``(npy_path, txt_path, bundle_npz_path)`` for a homography output folder."""
+def homography_output_paths(output_dir: Path, suffix: str = "") -> tuple[Path, Path]:
+    """Return ``(bundle_npz_path, bundle_txt_path)`` for a homography output folder."""
     return (
-        output_dir / f"homography_matrix{suffix}.npy",
-        output_dir / f"homography_matrix{suffix}.txt",
         output_dir / f"homography_bundle{suffix}.npz",
+        output_dir / f"homography_bundle{suffix}.txt",
     )
 
 
 def resolve_homography_output_plan(output_dir: Path) -> dict[str, Any]:
-    """Check default homography output files and propose the next free numbered suffix."""
-    default_npy, default_txt, default_npz = homography_output_paths(output_dir, "")
-    existing = [p.name for p in (default_npy, default_txt, default_npz) if p.exists()]
+    """Check default homography bundle files and propose the next free numbered suffix."""
+    default_npz, default_txt = homography_output_paths(output_dir, "")
+    existing = [p.name for p in (default_npz, default_txt) if p.exists()]
     idx = 2
     while True:
         suffix = f"_{idx}"
-        cand_npy, cand_txt, cand_npz = homography_output_paths(output_dir, suffix)
-        if not cand_npy.exists() and not cand_txt.exists() and not cand_npz.exists():
+        cand_npz, cand_txt = homography_output_paths(output_dir, suffix)
+        if not cand_npz.exists() and not cand_txt.exists():
             break
         idx += 1
     return {
         "output_dir": str(output_dir),
         "has_conflict": bool(existing),
         "existing_files": existing,
-        "default_files": [default_npy.name, default_txt.name, default_npz.name],
+        "default_files": [default_npz.name, default_txt.name],
         "next_suffix": f"_{idx}",
-        "next_files": [cand_npy.name, cand_txt.name, cand_npz.name],
+        "next_files": [cand_npz.name, cand_txt.name],
     }
 
 
@@ -65,9 +66,22 @@ def homography_summary_txt_path(output_path: Path) -> Path:
     match = re.fullmatch(r"homography_bundle(_\d+)?", stem)
     if match:
         suffix = match.group(1) or ""
-        candidate = output_path.parent / f"homography_matrix{suffix}.txt"
-        if candidate.is_file():
-            return candidate
+        primary = output_path.parent / f"homography_bundle{suffix}.txt"
+        if primary.is_file():
+            return primary
+        legacy = output_path.parent / f"homography_matrix{suffix}.txt"
+        if legacy.is_file():
+            return legacy
+        return primary
+    match_legacy = re.fullmatch(r"homography_matrix(_\d+)?", stem)
+    if match_legacy:
+        suffix = match_legacy.group(1) or ""
+        legacy = output_path.parent / f"homography_matrix{suffix}.txt"
+        if legacy.is_file():
+            return legacy
+        bundled = output_path.parent / f"homography_bundle{suffix}.txt"
+        if bundled.is_file():
+            return bundled
     return output_path.with_suffix(".txt")
 
 
@@ -168,6 +182,14 @@ def load_homography_with_metadata(path: Path) -> tuple[np.ndarray, bool, dict[st
                 if arr.size >= 2:
                     metadata["plane_width_m"] = float(arr[0])
                     metadata["plane_height_m"] = float(arr[1])
+            if "distortion_coefficients_k1_k2_p1_p2_k3" not in metadata and "distortion_coefficients" in archive.files:
+                metadata["distortion_coefficients_k1_k2_p1_p2_k3"] = np.asarray(
+                    archive["distortion_coefficients"], dtype=np.float64
+                ).ravel().tolist()
+            if "rmse" not in metadata and "rmse" in archive.files:
+                arr = np.asarray(archive["rmse"], dtype=np.float64).ravel()
+                if arr.size == 1 and np.isfinite(arr[0]):
+                    metadata["rmse"] = float(arr[0])
     else:
         raise ValueError(".npy または .npz のホモグラフィ行列を選択してください。")
     if matrix.shape != (3, 3) or not np.isfinite(matrix).all():
@@ -315,9 +337,10 @@ def build_metadata(
     width_m: float,
     height_m: float,
     undistort_camera_matrix: np.ndarray | None = None,
+    calibration_rmse: float | None = None,
 ) -> dict[str, Any]:
     undistort_k = undistort_camera_matrix if undistort_camera_matrix is not None else camera_matrix
-    return {
+    payload: dict[str, Any] = {
         "format": "homography_with_metadata_v2",
         "coordinate_system": "vertical_plane, meters; origin=left_bottom",
         "image_size": [image_size[0], image_size[1]],
@@ -334,23 +357,19 @@ def build_metadata(
         "plane_height_m": height_m,
         "point_order": list(POINT_LABELS),
     }
+    if isinstance(calibration_rmse, (int, float, np.number)) and math.isfinite(float(calibration_rmse)):
+        payload["rmse"] = float(calibration_rmse)
+    return payload
 
 
 def save_homography(output_path: Path, matrix: np.ndarray, metadata: dict[str, Any]) -> Path:
-    """Write the plain (3, 3) NPY, readable TXT, and unified NPZ bundle atomically. Returns the TXT path."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    """Write the unified NPZ bundle and integrated TXT summary atomically. Returns the TXT path."""
+    bundle_path = homography_bundle_path(output_path) if output_path.suffix.lower() != ".npz" else output_path
+    bundle_path.parent.mkdir(parents=True, exist_ok=True)
     metadata_text = json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
     matrix_f64 = np.asarray(matrix, dtype=np.float64)
 
-    tmp_npy = output_path.with_name(f".{output_path.name}.{os.getpid()}.tmp.npy")
-    try:
-        np.save(tmp_npy, matrix_f64, allow_pickle=False)
-        os.replace(tmp_npy, output_path)
-    except Exception:
-        tmp_npy.unlink(missing_ok=True)
-        raise
-
-    text_path = output_path.with_suffix(".txt")
+    text_path = bundle_path.with_suffix(".txt")
     tmp_txt = text_path.with_name(f".{text_path.name}.{os.getpid()}.tmp.txt")
     try:
         tmp_txt.write_text(format_homography_summary(matrix_f64, metadata), encoding="utf-8")
@@ -370,25 +389,28 @@ def save_homography(output_path: Path, matrix: np.ndarray, metadata: dict[str, A
     )
     matrix_normalized = matrix_f64 @ undistort_k
 
-    bundle_path = homography_bundle_path(output_path)
+    npz_payload: dict[str, Any] = {
+        "homography_matrix": matrix_f64,
+        "homography_matrix_inv": np.asarray(matrix_inv, dtype=np.float64),
+        "homography_matrix_normalized": np.asarray(matrix_normalized, dtype=np.float64),
+        "image_points_undistorted_px": np.asarray(metadata["image_points_undistorted_px"], dtype=np.float64),
+        "plane_points_m": np.asarray(metadata["plane_points_m"], dtype=np.float64),
+        "plane_size_m": np.asarray([metadata["plane_width_m"], metadata["plane_height_m"]], dtype=np.float64),
+        "image_size": np.asarray(metadata["image_size"], dtype=np.int32),
+        "camera_matrix": np.asarray(metadata["camera_matrix"], dtype=np.float64),
+        "undistort_camera_matrix": undistort_k,
+        "calibration_camera_matrix": np.asarray(metadata["calibration_camera_matrix"], dtype=np.float64),
+        "distortion_coefficients": np.asarray(metadata["distortion_coefficients_k1_k2_p1_p2_k3"], dtype=np.float64).ravel(),
+        "calibration_image_size": np.asarray(metadata["calibration_image_size"], dtype=np.int32),
+        "metadata_json": np.asarray(metadata_text, dtype=str),
+    }
+    rmse_val = metadata.get("rmse")
+    if isinstance(rmse_val, (int, float, np.number)) and math.isfinite(float(rmse_val)):
+        npz_payload["rmse"] = np.asarray(float(rmse_val), dtype=np.float64)
+
     tmp_npz = bundle_path.with_name(f".{bundle_path.name}.{os.getpid()}.tmp.npz")
     try:
-        np.savez(
-            tmp_npz,
-            homography_matrix=matrix_f64,
-            homography_matrix_inv=np.asarray(matrix_inv, dtype=np.float64),
-            homography_matrix_normalized=np.asarray(matrix_normalized, dtype=np.float64),
-            image_points_undistorted_px=np.asarray(metadata["image_points_undistorted_px"], dtype=np.float64),
-            plane_points_m=np.asarray(metadata["plane_points_m"], dtype=np.float64),
-            plane_size_m=np.asarray([metadata["plane_width_m"], metadata["plane_height_m"]], dtype=np.float64),
-            image_size=np.asarray(metadata["image_size"], dtype=np.int32),
-            camera_matrix=np.asarray(metadata["camera_matrix"], dtype=np.float64),
-            undistort_camera_matrix=undistort_k,
-            calibration_camera_matrix=np.asarray(metadata["calibration_camera_matrix"], dtype=np.float64),
-            distortion_coefficients=np.asarray(metadata["distortion_coefficients_k1_k2_p1_p2_k3"], dtype=np.float64).ravel(),
-            calibration_image_size=np.asarray(metadata["calibration_image_size"], dtype=np.int32),
-            metadata_json=np.asarray(metadata_text, dtype=str),
-        )
+        np.savez(tmp_npz, **npz_payload)
         os.replace(tmp_npz, bundle_path)
     except Exception:
         tmp_npz.unlink(missing_ok=True)
@@ -700,17 +722,93 @@ def format_homography_summary(matrix: np.ndarray, metadata: dict[str, Any]) -> s
         f"  {label}: ({point[0]:.6f}, {point[1]:.6f}) m"
         for label, point in zip(metadata["point_order"], metadata["plane_points_m"])
     )
+    cal_w, cal_h = int(metadata["calibration_image_size"][0]), int(metadata["calibration_image_size"][1])
+    cal_cm = np.asarray(metadata["calibration_camera_matrix"], dtype=np.float64)
+    cal_dist = np.asarray(distortion, dtype=np.float64).ravel()
+    cal_rmse = metadata.get("rmse")
+    cal_diag = evaluate_calibration_diagnostics(
+        cal_cm,
+        cal_dist,
+        cal_w,
+        cal_h,
+        float(cal_rmse) if isinstance(cal_rmse, (int, float, np.number)) and math.isfinite(float(cal_rmse)) else None,
+    )
+    hom_diag = evaluate_homography_from_metadata(matrix, metadata)
+    cal_rmse_info = cal_diag["rmse"]
+    cal_rmse_line = (
+        f"再投影誤差 (RMSE): {cal_rmse_info['width_ratio_pct']:.4f}% ({cal_rmse_info['px']:.4f} px) [{cal_rmse_info['label']}]"
+        if cal_rmse_info["px"] is not None
+        else "再投影誤差 (RMSE): 未記録"
+    )
+    hom_res = hom_diag["resolution"]["center_mm_per_px"]
+    hom_fov_w, hom_fov_h = hom_diag["fov"]["width_m"], hom_diag["fov"]["height_m"]
+    hom_sr = hom_diag["scale_ratio"]
+    hom_tilt = hom_diag["camera_tilt"]
+    hom_occ = hom_diag["occupancy"]
+    hom_sanity = hom_diag["sanity"]
+    hom_diag_lines = [
+        f"変換後画像スケール (中央): {hom_res:.2f} mm/px" if hom_res is not None else "変換後画像スケール: 未計測",
+        (
+            f"変換後の視野サイズ: 横 {hom_fov_w:.2f} m × 縦 {hom_fov_h:.2f} m"
+            if hom_fov_w is not None and hom_fov_h is not None
+            else "変換後の視野サイズ: 未計測"
+        ),
+        (
+            f"遠近比 / スケール比: {hom_sr['ratio']:.2f} 倍 [{hom_sr['label']}]"
+            if hom_sr["ratio"] is not None
+            else f"遠近比 / スケール比: [{hom_sr['label']}]"
+        ),
+        (
+            f"カメラの斜め度: {hom_tilt['tilt_deg']:.1f}° (横 {hom_tilt['pan_deg']:+.1f}° / 縦 {hom_tilt['pitch_deg']:+.1f}°) [{hom_tilt['label']}]"
+            if hom_tilt["tilt_deg"] is not None
+            else f"カメラの斜め度: [{hom_tilt['label']}]"
+        ),
+        (
+            f"基準平面の画面占有率: {hom_occ['pct']:.1f}% [{hom_occ['label']}]"
+            if hom_occ["pct"] is not None
+            else f"基準平面の画面占有率: [{hom_occ['label']}]"
+        ),
+        (
+            f"変換の健全性: [{hom_sanity['label']}]"
+            + (f" ({'・'.join(hom_sanity['issues'])})" if hom_sanity["issues"] else "")
+        ),
+    ]
+    cal_diag_lines = [
+        f"キャリブレーション解像度: {cal_w} × {cal_h} px",
+        cal_rmse_line,
+        f"理論水平画角 (HFOV): {cal_diag['hfov_deg']:.2f}°",
+        (
+            f"焦点距離の縦横比 (fx/fy): {cal_diag['focal_aspect']['ratio']:.5f} "
+            f"(ズレ {cal_diag['focal_aspect']['diff_pct']:+.2f}%) [{cal_diag['focal_aspect']['label']}]"
+        ),
+        (
+            f"主点の中心ズレ: 横 {cal_diag['principal_point']['dx_pct']:+.2f}% ({cal_diag['principal_point']['dx_px']:+.1f} px), "
+            f"縦 {cal_diag['principal_point']['dy_pct']:+.2f}% ({cal_diag['principal_point']['dy_px']:+.1f} px) "
+            f"[{cal_diag['principal_point']['label']}]"
+        ),
+        (
+            f"放射歪みの単調性: 最小微分値 {cal_diag['radial_monotonicity']['min_derivative']:.4f} "
+            f"[{cal_diag['radial_monotonicity']['label']}]"
+        ),
+        (
+            f"接線歪みの画面端シフト量: {cal_diag['tangential_shift']['width_ratio_pct']:.3f}% "
+            f"({cal_diag['tangential_shift']['max_shift_px']:.2f} px) [{cal_diag['tangential_shift']['label']}]"
+        ),
+    ]
+
     return (
         "ホモグラフィ行列（3×3）:\n"
         + "\n".join(matrix_rows)
+        + "\n\n--- ホモグラフィ診断 ---\n"
+        + "\n".join(hom_diag_lines)
+        + "\n\n--- キャリブレーション診断 ---\n"
+        + "\n".join(cal_diag_lines)
         + "\n\n変換元・変換先と単位:\n"
         + "補正後画像のピクセル座標 → 平面上のメートル座標\n\n"
         + "座標系・原点: 垂直平面上、左下を原点\n"
         + f"座標基準の画像解像度: {image_width} × {image_height} px\n"
         + f"基準画像: {metadata['image_file']}\n"
         + f"解像度合わせ: {alignment_text}\n\n"
-        + "キャリブレーション時の画像解像度: "
-        + f"{metadata['calibration_image_size'][0]} × {metadata['calibration_image_size'][1]} px\n"
         + "ホモグラフィ計算に使用したカメラマトリックス:\n"
         + camera_matrix_rows
         + "\nキャリブレーション元カメラマトリックス:\n"
@@ -726,8 +824,8 @@ def format_homography_summary(matrix: np.ndarray, metadata: dict[str, Any]) -> s
         + "\n--- Python 連携サンプルコード ---\n"
         + "# 座標規約: OpenCV ピクセル中心原点 (0.0, 0.0) を基準としています\n"
         + "import cv2, numpy as np\n"
-        + 'H = np.load("homography_matrix.npy", allow_pickle=False)  # (3, 3) float64\n'
         + 'bundle = np.load("homography_bundle.npz", allow_pickle=False)\n'
+        + 'H = bundle["homography_matrix"]               # (3, 3) float64\n'
         + 'K = bundle["camera_matrix"]                   # (3, 3) float64\n'
         + 'P = bundle["undistort_camera_matrix"]         # (3, 3) float64\n'
         + 'dist = bundle["distortion_coefficients"]      # (N,) float64\n'
@@ -737,6 +835,56 @@ def format_homography_summary(matrix: np.ndarray, metadata: dict[str, Any]) -> s
         + "# 正規化座標 (P=None) を使う場合:\n"
         + '# H_norm = bundle["homography_matrix_normalized"]\n'
         + "# pts_meter = cv2.perspectiveTransform(cv2.undistortPoints(pts_raw, K, dist), H_norm)\n"
+    )
+
+
+def warp_image_with_loaded_homography(
+    image: np.ndarray,
+    matrix: np.ndarray,
+    metadata: dict[str, Any],
+    *,
+    target_mm_per_px: float | None = None,
+    max_dimension: int = 8000,
+) -> tuple[np.ndarray | None, dict[str, Any] | None]:
+    """Undistort ``image`` using bundle metadata and warp it with ``matrix``."""
+    img_size_raw = metadata.get("image_size")
+    k_raw = metadata.get("camera_matrix")
+    dist_raw = metadata.get("distortion_coefficients_k1_k2_p1_p2_k3")
+    pts_raw = metadata.get("image_points_undistorted_px")
+    width_m = metadata.get("plane_width_m")
+    height_m = metadata.get("plane_height_m")
+    if (
+        not isinstance(img_size_raw, (list, tuple))
+        or len(img_size_raw) < 2
+        or k_raw is None
+        or dist_raw is None
+        or pts_raw is None
+        or not isinstance(width_m, (int, float))
+        or not isinstance(height_m, (int, float))
+    ):
+        return None, None
+
+    proc_w, proc_h = int(img_size_raw[0]), int(img_size_raw[1])
+    work = image
+    if work.shape[1] != proc_w or work.shape[0] != proc_h:
+        interp = cv2.INTER_AREA if proc_w < work.shape[1] or proc_h < work.shape[0] else cv2.INTER_CUBIC
+        work = cv2.resize(work, (proc_w, proc_h), interpolation=interp)
+
+    k_mat = np.asarray(k_raw, dtype=np.float64)
+    p_raw = metadata.get("undistort_camera_matrix")
+    p_mat = np.asarray(p_raw, dtype=np.float64) if p_raw is not None else k_mat
+    dist = np.asarray(dist_raw, dtype=np.float64).ravel()
+    undistorted = cv2.undistort(work, k_mat, dist, None, p_mat)
+
+    pts = [(float(p[0]), float(p[1])) for p in np.asarray(pts_raw, dtype=np.float64).reshape(-1, 2)]
+    return warp_full_image_with_scale(
+        undistorted,
+        matrix,
+        pts,
+        float(width_m),
+        float(height_m),
+        target_mm_per_px=target_mm_per_px,
+        max_dimension=max_dimension,
     )
 
 

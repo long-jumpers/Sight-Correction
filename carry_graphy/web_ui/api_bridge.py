@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,7 @@ from ..core.homography import (
     save_image_color,
     warp_full_image_for_preview,
     warp_full_image_with_scale,
+    warp_image_with_loaded_homography,
 )
 from ..core.settings import SettingsStore, get_section
 from ..paths import APP_DIR, DEFAULT_RESULTS_DIR
@@ -68,6 +70,33 @@ def _normalize_homography_output_dir(raw: str) -> str:
     if p.suffix.lower() in {".npy", ".npz"}:
         return str(p.parent)
     return text
+
+
+def _cleanup_sibling_calibration_files(output_dir: Path, calibration_source: str) -> list[str]:
+    """Remove standalone calibration files when they live in the same output folder."""
+    raw = calibration_source.strip()
+    if not raw:
+        return []
+    try:
+        cal_path = Path(raw).resolve()
+        out_resolved = output_dir.resolve()
+    except OSError:
+        return []
+    if cal_path.parent != out_resolved or cal_path.suffix.lower() != ".npz":
+        return []
+    match = re.fullmatch(r"calibration(_\d+)?", cal_path.stem)
+    if not match:
+        return []
+    suffix = match.group(1) or ""
+    removed: list[str] = []
+    for target in (cal_path, out_resolved / f"calibration_summary{suffix}.txt"):
+        if target.is_file():
+            try:
+                target.unlink()
+                removed.append(target.name)
+            except OSError:
+                pass
+    return removed
 
 
 def _serialize_calibration_data(data: dict[str, Any], source_path: str = "") -> dict[str, Any]:
@@ -137,6 +166,8 @@ class CarryGraphyApi:
         self._image_width = 0
         self._image_height = 0
         self._warped_image: np.ndarray | None = None
+        self._active_homography_matrix: np.ndarray | None = None
+        self._active_homography_metadata: dict[str, Any] = {}
         self._directories: dict[str, str] = {}
 
     def set_window(self, window: Any) -> None:
@@ -952,6 +983,8 @@ class CarryGraphyApi:
                 except Exception:
                     pass
             diagnostics = evaluate_homography_from_metadata(matrix, metadata)
+            self._active_homography_matrix = matrix
+            self._active_homography_metadata = dict(metadata)
             return {
                 "ok": True,
                 "loaded": True,
@@ -994,7 +1027,7 @@ class CarryGraphyApi:
             output_dir = APP_DIR / output_dir
         mode = str(conflict_mode or "overwrite").strip().lower()
         suffix = resolve_homography_output_plan(output_dir)["next_suffix"] if mode == "rename" else ""
-        output_path, _, _ = homography_output_paths(output_dir, suffix)
+        bundle_path, _ = homography_output_paths(output_dir, suffix)
 
         try:
             width_m, height_m = parse_plane_size(str(width_text), str(height_text))
@@ -1003,6 +1036,7 @@ class CarryGraphyApi:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+        cal_rmse = self._calibration_data.get("rmse") if isinstance(self._calibration_data, dict) else None
         metadata = build_metadata(
             image_size=(self._image_width, self._image_height),
             image_path=self._image_path,
@@ -1016,13 +1050,19 @@ class CarryGraphyApi:
             destination=destination,
             width_m=width_m,
             height_m=height_m,
+            calibration_rmse=float(cal_rmse) if isinstance(cal_rmse, (int, float, np.number)) else None,
         )
         try:
-            txt_path = save_homography(output_path, matrix, metadata)
+            txt_path = save_homography(bundle_path, matrix, metadata)
         except OSError as exc:
             return {"ok": False, "error": f"保存に失敗しました: {exc}"}
 
-        self._output_path = output_path
+        cal_source = str(self._calibration_data.get("source", "")) if isinstance(self._calibration_data, dict) else ""
+        _cleanup_sibling_calibration_files(output_dir, cal_source)
+
+        self._output_path = bundle_path
+        self._active_homography_matrix = matrix
+        self._active_homography_metadata = dict(metadata)
         diagnostics = evaluate_homography_from_metadata(matrix, metadata)
         target_mm_per_px = diagnostics["resolution"]["center_mm_per_px"]
         warped, warp_scale_info = warp_full_image_with_scale(
@@ -1035,7 +1075,6 @@ class CarryGraphyApi:
         )
         self._warped_image = warped
         warped_url = self.image_server.set_image("warped", warped, ext=".png") if warped is not None else ""
-        bundle_path = homography_bundle_path(output_path)
         diagnostics["warped_scale"] = warp_scale_info
 
         return {
@@ -1044,13 +1083,51 @@ class CarryGraphyApi:
             "has_embedded_metadata": True,
             "matrix": matrix.tolist(),
             "matrix_text": format_matrix(matrix),
-            "output_path": str(output_path),
+            "output_path": str(bundle_path),
             "txt_path": str(txt_path),
             "txt_exists": txt_path.is_file(),
             "bundle_path": str(bundle_path),
             "bundle_exists": bundle_path.is_file(),
             "warped_preview_url": warped_url,
             "diagnostics": diagnostics,
+        }
+
+    def apply_homography_to_image(self, image_path_str: str) -> dict[str, Any]:
+        if self._active_homography_matrix is None:
+            return {"ok": False, "error": "適用するホモグラフィ行列が読み込まれていません。"}
+        img_raw = str(image_path_str or "").strip()
+        if not img_raw:
+            return {"ok": False, "error": "確認用の画像を選択してください。"}
+        img_path = Path(img_raw)
+        if not img_path.is_file():
+            return {"ok": False, "error": f"画像が見つかりません: {img_path}"}
+        if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
+            return {"ok": False, "error": f"対応していない画像形式です: {img_path.suffix}"}
+        image = read_image_color(img_path)
+        if image is None or image.size == 0:
+            return {"ok": False, "error": f"画像を読み込めませんでした: {img_path}"}
+
+        diagnostics = evaluate_homography_from_metadata(
+            self._active_homography_matrix, self._active_homography_metadata
+        )
+        target_mm_per_px = diagnostics["resolution"]["center_mm_per_px"]
+        warped, warp_scale_info = warp_image_with_loaded_homography(
+            image,
+            self._active_homography_matrix,
+            self._active_homography_metadata,
+            target_mm_per_px=target_mm_per_px,
+        )
+        if warped is None or warp_scale_info is None:
+            return {
+                "ok": False,
+                "error": "この行列ファイルにはカメラ行列・歪み係数・基準実寸のメタデータが含まれていないため、変換プレビューを生成できません。",
+            }
+        self._warped_image = warped
+        warped_url = self.image_server.set_image("warped", warped, ext=".png")
+        return {
+            "ok": True,
+            "warped_preview_url": warped_url,
+            "warped_scale": warp_scale_info,
         }
 
     def save_warped_image(self, target_path_str: str = "") -> dict[str, Any]:
