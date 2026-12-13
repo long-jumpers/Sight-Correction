@@ -1,5 +1,5 @@
 import React from "react";
-import { Check, Grid } from "lucide-react";
+import { Check, Grid, Ruler } from "lucide-react";
 
 export interface PhaseDef {
   title: string;
@@ -11,6 +11,7 @@ interface PhaseHeaderProps {
   unlockedPhases: boolean[];
   completedPhases: boolean[];
   onSelectPhase: (index: number) => void;
+  onOpenVerifyPage: () => void;
   onOpenBoardModal: () => void;
 }
 
@@ -20,6 +21,7 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
   unlockedPhases,
   completedPhases,
   onSelectPhase,
+  onOpenVerifyPage,
   onOpenBoardModal,
 }) => {
   return (
@@ -63,15 +65,27 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
         })}
       </div>
 
-      <button
-        type="button"
-        onClick={onOpenBoardModal}
-        title="ChArUco ボード作成ツールを開く"
-        className="shrink-0 glass-panel rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80 transition-all duration-200"
-      >
-        <Grid className="w-4 h-4 text-blue-600" />
-        ボード作成
-      </button>
+      <div className="shrink-0 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenVerifyPage}
+          title="既存の統合ファイル（.npz）で変換・実寸距離を確認"
+          className="glass-panel rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80 transition-all duration-200"
+        >
+          <Ruler className="w-4 h-4 text-blue-600" />
+          実寸計測・確認
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenBoardModal}
+          title="ChArUco ボード作成ツールを開く"
+          className="glass-panel rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80 transition-all duration-200"
+        >
+          <Grid className="w-4 h-4 text-blue-600" />
+          ボード作成
+        </button>
+      </div>
     </header>
   );
 };

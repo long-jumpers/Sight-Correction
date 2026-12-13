@@ -3,7 +3,6 @@ import { FolderOpen, Image as ImageIcon } from "lucide-react";
 import {
   CalibrationResult,
   DiagnosticStatus,
-  HomographyCompletion,
   HomographyForm,
   subscribeFileDrops,
   waitForApi,
@@ -15,39 +14,31 @@ interface HomographyPageProps {
   calibration: CalibrationResult | null;
   homography: HomographyForm;
   fallbackHomography: HomographyForm;
-  homographyImport: string;
   resolutionChoice: string;
   dropEnabled: boolean;
   onChangeHomography: (patch: Partial<HomographyForm>) => void;
-  onChangeImport: (path: string) => void;
   onChangeResolutionChoice: (mode: string) => void;
   onPreparedImage: (info: { width: number; height: number; imageUrl: string }) => void;
-  onLoadedCompletion: (completion: HomographyCompletion) => void;
   onNotify: (msg: string, tone?: "info" | "success" | "warning" | "danger", title?: string) => void;
   onBack: () => void;
 }
 
 const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"];
-const HOM_EXTS = [".npy", ".npz"];
 
 export const HomographyPage: React.FC<HomographyPageProps> = ({
   calibration,
   homography,
   fallbackHomography,
-  homographyImport,
   resolutionChoice,
   dropEnabled,
   onChangeHomography,
-  onChangeImport,
   onChangeResolutionChoice,
   onPreparedImage,
-  onLoadedCompletion,
   onNotify,
   onBack,
 }) => {
   const [busy, setBusy] = useState(false);
   const [dragImage, setDragImage] = useState(false);
-  const [importDrag, setImportDrag] = useState(false);
   const [preview, setPreview] = useState<{ url: string; w: number; h: number } | null>(null);
   const [mismatch, setMismatch] = useState<{
     imageSize: [number, number];
@@ -108,17 +99,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
           onChangeHomography({ image: p });
           return;
         }
-        if (HOM_EXTS.some((ext) => low.endsWith(ext))) {
-          onChangeImport(p);
-          return;
-        }
       }
-      onNotify(
-        "対応していないファイル形式です（画像または .npy/.npz をドロップしてください）。",
-        "warning"
-      );
+      onNotify("対応していないファイル形式です（PNG / JPG / BMP / TIFF をドロップしてください）。", "warning");
     });
-  }, [dropEnabled, onChangeHomography, onChangeImport, onNotify]);
+  }, [dropEnabled, onChangeHomography, onNotify]);
 
   const handlePickImage = async () => {
     const api = await waitForApi();
@@ -133,12 +117,6 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
     const api = await waitForApi();
     const res = await api.pick_file("homography_folder", homography.output);
     if (res.ok && !res.cancelled && res.path) onChangeHomography({ output: res.path });
-  };
-
-  const handlePickImport = async () => {
-    const api = await waitForApi();
-    const res = await api.pick_file("homography_file", homographyImport);
-    if (res.ok && !res.cancelled && res.path) onChangeImport(res.path);
   };
 
   const handleProceed = async (explicitMode?: string) => {
@@ -178,32 +156,6 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
       }
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleImportHomography = async () => {
-    try {
-      const api = await waitForApi();
-      const res = await api.import_homography(homographyImport);
-      if (!res.ok || !res.matrix) {
-        onNotify(res.error || "読み込みに失敗しました。", "danger");
-        return;
-      }
-      onLoadedCompletion({
-        loaded: true,
-        has_embedded_metadata: Boolean(res.has_embedded_metadata),
-        matrix: res.matrix,
-        matrix_text: res.matrix_text || "",
-        output_path: res.output_path || homographyImport,
-        txt_path: res.txt_path || "",
-        txt_exists: Boolean(res.txt_exists),
-        bundle_path: res.bundle_path || "",
-        bundle_exists: Boolean(res.bundle_exists),
-        warped_preview_url: "",
-        diagnostics: res.diagnostics,
-      });
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), "danger");
     }
   };
 
@@ -733,53 +685,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
           </div>
         )}
 
-        {/* 3. Existing Homography Data (1-row independent bar) */}
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setImportDrag(true);
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-            setImportDrag(false);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            setImportDrag(false);
-            const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
-            if (f?.path) onChangeImport(f.path);
-          }}
-          className={[
-            "glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-2.5 transition-colors duration-150",
-            importDrag ? "ring-2 ring-blue-500/60 bg-blue-50/70" : "",
-          ].join(" ")}
-        >
-          <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">既存データ</span>
-          <ScrollablePathInput
-            value={homographyImport}
-            onChange={(e) => onChangeImport(e.target.value)}
-            placeholder=".npy / .npz"
-            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-          />
-          <button
-            type="button"
-            onClick={() => void handlePickImport()}
-            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
-          >
-            <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
-            参照
-          </button>
-          <button
-            type="button"
-            disabled={!homographyImport.trim()}
-            onClick={() => void handleImportHomography()}
-            className="btn-compact shrink-0 px-3.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-900 border border-white/80 disabled:opacity-45"
-          >
-            読込
-          </button>
-        </div>
-
-        {/* 4. Navigation Actions */}
+        {/* 3. Navigation Actions */}
         <div className="glass-panel rounded-2xl px-4 py-3 shrink-0 flex items-center justify-between">
           <button
             type="button"

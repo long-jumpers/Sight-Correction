@@ -168,6 +168,10 @@ class CarryGraphyApi:
         self._warped_image: np.ndarray | None = None
         self._active_homography_matrix: np.ndarray | None = None
         self._active_homography_metadata: dict[str, Any] = {}
+        self._verify_path: Path | None = None
+        self._verify_matrix: np.ndarray | None = None
+        self._verify_metadata: dict[str, Any] = {}
+        self._verify_warped_image: np.ndarray | None = None
         self._directories: dict[str, str] = {}
 
     def set_window(self, window: Any) -> None:
@@ -1146,6 +1150,134 @@ class CarryGraphyApi:
             return {"ok": True, "cancelled": True, "path": ""}
         try:
             saved = save_image_color(Path(target_raw), self._warped_image)
+            return {"ok": True, "cancelled": False, "path": str(saved)}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ------------------------------------------------------------------
+    # Dedicated Verification Page (isolated from active Phase 1-4 state)
+    # ------------------------------------------------------------------
+
+    def verify_load_homography(self, path_str: str) -> dict[str, Any]:
+        path = Path(path_str.strip())
+        if not path_str.strip():
+            return {"ok": False, "error": "統合ファイル（.npz / .npy）を選択してください。"}
+        if not path.is_file():
+            return {"ok": False, "error": f"ファイルが見つかりません: {path}"}
+        if path.suffix.lower() not in HOMOGRAPHY_FILE_EXTENSIONS:
+            return {"ok": False, "error": ".npy または .npz ファイルを選択してください。"}
+        try:
+            matrix, has_meta, metadata = load_homography_with_metadata(path)
+            bundle_path = homography_bundle_path(path)
+            if not metadata and bundle_path != path and bundle_path.is_file():
+                try:
+                    _, _, sibling_meta = load_homography_with_metadata(bundle_path)
+                    if sibling_meta:
+                        metadata = sibling_meta
+                except Exception:
+                    pass
+            diagnostics = evaluate_homography_from_metadata(matrix, metadata)
+            cal_diag: dict[str, Any] | None = None
+            try:
+                raw_cm = metadata.get("calibration_camera_matrix") or metadata.get("camera_matrix")
+                raw_dist = (
+                    metadata.get("distortion_coefficients_k1_k2_p1_p2_k3")
+                    or metadata.get("distortion_coefficients")
+                )
+                raw_size = metadata.get("calibration_image_size") or metadata.get("image_size")
+                raw_rmse = metadata.get("calibration_rmse")
+                if raw_rmse is None:
+                    raw_rmse = metadata.get("rmse")
+                if raw_cm is not None and raw_dist is not None and isinstance(raw_size, (list, tuple)) and len(raw_size) >= 2:
+                    cm_arr = np.asarray(raw_cm, dtype=np.float64)
+                    dist_arr = np.asarray(raw_dist, dtype=np.float64).ravel()
+                    w_val, h_val = int(raw_size[0]), int(raw_size[1])
+                    rmse_val = float(raw_rmse) if isinstance(raw_rmse, (int, float, np.number)) else None
+                    if cm_arr.shape == (3, 3) and w_val > 0 and h_val > 0:
+                        cal_diag = evaluate_calibration_diagnostics(cm_arr, dist_arr, w_val, h_val, rmse_val)
+                        cal_diag.update(
+                            {
+                                "width": w_val,
+                                "height": h_val,
+                                "fx": float(cm_arr[0, 0]),
+                                "fy": float(cm_arr[1, 1]),
+                                "cx": float(cm_arr[0, 2]),
+                                "cy": float(cm_arr[1, 2]),
+                            }
+                        )
+            except Exception:
+                cal_diag = None
+
+            self._verify_path = path
+            self._verify_matrix = matrix
+            self._verify_metadata = dict(metadata)
+            self._verify_warped_image = None
+            return {
+                "ok": True,
+                "output_path": str(path),
+                "has_embedded_metadata": bool(has_meta or bool(metadata)),
+                "matrix": matrix.tolist(),
+                "matrix_text": format_matrix(matrix),
+                "diagnostics": diagnostics,
+                "calibration_diagnostics": cal_diag,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def verify_apply_image(self, image_path_str: str) -> dict[str, Any]:
+        if self._verify_matrix is None:
+            return {"ok": False, "error": "先に統合ファイル（.npz / .npy）を読み込んでください。"}
+        img_raw = str(image_path_str or "").strip()
+        if not img_raw:
+            return {"ok": False, "error": "確認用の画像を選択してください。"}
+        img_path = Path(img_raw)
+        if not img_path.is_file():
+            return {"ok": False, "error": f"画像が見つかりません: {img_path}"}
+        if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
+            return {"ok": False, "error": f"対応していない画像形式です: {img_path.suffix}"}
+        image = read_image_color(img_path)
+        if image is None or image.size == 0:
+            return {"ok": False, "error": f"画像を読み込めませんでした: {img_path}"}
+
+        diagnostics = evaluate_homography_from_metadata(self._verify_matrix, self._verify_metadata)
+        target_mm_per_px = diagnostics["resolution"]["center_mm_per_px"]
+        warped, warp_scale_info = warp_image_with_loaded_homography(
+            image,
+            self._verify_matrix,
+            self._verify_metadata,
+            target_mm_per_px=target_mm_per_px,
+        )
+        if warped is None or warp_scale_info is None:
+            return {
+                "ok": False,
+                "error": "この行列ファイルにはカメラ行列・歪み係数・基準実寸のメタデータが含まれていないため、変換画像を生成できません。",
+            }
+        self._verify_warped_image = warped
+        warped_url = self.image_server.set_image("verify_warped", warped, ext=".png")
+        return {
+            "ok": True,
+            "warped_preview_url": warped_url,
+            "warped_scale": warp_scale_info,
+        }
+
+    def verify_save_warped_image(self, target_path_str: str = "") -> dict[str, Any]:
+        if self._verify_warped_image is None:
+            return {"ok": False, "error": "保存可能な変換後画像がありません。"}
+        target_raw = target_path_str.strip()
+        if not target_raw:
+            default_dir = str(self._verify_path.parent) if self._verify_path is not None else ""
+            picked = self.pick_file(
+                "save_warped", initial_dir=default_dir, default_name="homography_warped.png"
+            )
+            if not picked.get("ok"):
+                return picked
+            if picked.get("cancelled"):
+                return {"ok": True, "cancelled": True, "path": ""}
+            target_raw = str(picked.get("path", ""))
+        if not target_raw:
+            return {"ok": True, "cancelled": True, "path": ""}
+        try:
+            saved = save_image_color(Path(target_raw), self._verify_warped_image)
             return {"ok": True, "cancelled": False, "path": str(saved)}
         except OSError as exc:
             return {"ok": False, "error": str(exc)}

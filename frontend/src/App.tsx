@@ -20,6 +20,7 @@ import { CalibrationPage, LogEntry } from "./pages/CalibrationPage";
 import { CompletionPage } from "./pages/CompletionPage";
 import { HomographyPage } from "./pages/HomographyPage";
 import { PointPage } from "./pages/PointPage";
+import { VerificationPage, VerifyPageState } from "./pages/VerificationPage";
 
 const PHASES: PhaseDef[] = [
   { title: "カメラキャリブレーション" },
@@ -110,11 +111,19 @@ export const App: React.FC = () => {
   const [colab, setColab] = useState<ColabForm>(DEFAULT_COLAB);
   const [colabRuntimes, setColabRuntimes] = useState<string[]>(["CPU", "T4", "L4", "A100", "H100"]);
   const [calibrationImport, setCalibrationImport] = useState("");
-  const [homographyImport, setHomographyImport] = useState("");
   const [resolutionChoice, setResolutionChoice] = useState("calibration");
   const [loupeEnabled, setLoupeEnabled] = useState(true);
   const [dictionaries, setDictionaries] = useState<string[]>(["DICT_4X4_50"]);
 
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [verifyState, setVerifyState] = useState<VerifyPageState>({
+    bundlePath: "",
+    imagePath: "",
+    data: null,
+    warpedUrl: "",
+    warpedScale: null,
+    segments: [],
+  });
   const [boardModalOpen, setBoardModalOpen] = useState(false);
   const [colabModalOpen, setColabModalOpen] = useState(false);
   const [calConflict, setCalConflict] = useState<ConflictModalInfo | null>(null);
@@ -204,7 +213,6 @@ export const App: React.FC = () => {
         if (state.colab) setColab(state.colab);
         if (state.colab_runtimes?.length) setColabRuntimes(state.colab_runtimes);
         setCalibrationImport(state.calibration_import);
-        setHomographyImport(state.homography_import);
         setResolutionChoice(state.resolution_choice);
         setLoupeEnabled(state.loupe_enabled);
         if (state.dictionaries?.length) setDictionaries(state.dictionaries);
@@ -364,7 +372,7 @@ export const App: React.FC = () => {
             homography: safeHomography,
             colab,
             calibration_import: calibrationImport,
-            homography_import: homographyImport,
+            homography_import: "",
             resolution_choice: resolutionChoice,
             loupe_enabled: loupeEnabled,
             advanced_calibration_open: true,
@@ -382,7 +390,6 @@ export const App: React.FC = () => {
     lastValidHomography,
     colab,
     calibrationImport,
-    homographyImport,
     resolutionChoice,
     loupeEnabled,
   ]);
@@ -500,115 +507,120 @@ export const App: React.FC = () => {
       </div>
 
       <div className="app-main-surface relative z-10 flex-1 min-h-0 flex flex-col">
-        <PhaseHeader
-          phases={PHASES}
-          currentPhase={currentPhase}
-          unlockedPhases={unlockedPhases}
-          completedPhases={completedPhases}
-          onSelectPhase={setCurrentPhase}
-          onOpenBoardModal={() => setBoardModalOpen(true)}
-        />
-
-        {currentPhase === 0 && (
-          <CalibrationPage
-            calibration={calibration}
-            fallbackCalibration={lastValidCalibration}
-            colab={colab}
-            calibrationImport={calibrationImport}
-            dictionaries={dictionaries}
-            busy={calBusy}
-            dropEnabled={!anyModalOpen}
-            progressPct={progressPct}
-            progressDetail={progressDetail}
-            logs={logs}
-            onChangeCalibration={handleChangeCalibration}
-            onChangeColab={(patch) => setColab((prev) => ({ ...prev, ...patch }))}
-            onChangeImport={setCalibrationImport}
-            onOpenColabSettings={() => setColabModalOpen(true)}
-            onStartCalibration={handleStartCalibration}
-            onCancelCalibration={handleCancelCalibration}
-            onClearLogs={() => setLogs([])}
-            onCalibrationReady={(result, suggestedHom, autoAdvance) => {
-              setCalResult(result);
-              resetDownstreamFromCalibration();
-              applySuggestedHomographyOutput(suggestedHom);
-              if (autoAdvance) setCurrentPhase(1);
-            }}
+        {verifyOpen ? (
+          <VerificationPage
+            state={verifyState}
+            onChangeState={setVerifyState}
+            onBack={() => setVerifyOpen(false)}
             onNotify={notify}
           />
-        )}
+        ) : (
+          <>
+            <PhaseHeader
+              phases={PHASES}
+              currentPhase={currentPhase}
+              unlockedPhases={unlockedPhases}
+              completedPhases={completedPhases}
+              onSelectPhase={setCurrentPhase}
+              onOpenVerifyPage={() => setVerifyOpen(true)}
+              onOpenBoardModal={() => setBoardModalOpen(true)}
+            />
 
-        {currentPhase === 1 && (
-          <HomographyPage
-            calibration={calResult}
-            homography={homography}
-            fallbackHomography={lastValidHomography}
-            homographyImport={homographyImport}
-            resolutionChoice={resolutionChoice}
-            dropEnabled={!anyModalOpen}
-            onChangeHomography={handleChangeHomography}
-            onChangeImport={setHomographyImport}
-            onChangeResolutionChoice={setResolutionChoice}
-            onPreparedImage={(info) => {
-              setPreparedImage(info);
-              setPoints([]);
-              setCompletion(null);
-              setMeasureSegments([]);
-              setCurrentPhase(2);
-            }}
-            onLoadedCompletion={(comp) => {
-              setCompletion(comp);
-              setMeasureSegments([]);
-              setCurrentPhase(3);
-            }}
-            onNotify={notify}
-            onBack={() => setCurrentPhase(0)}
-          />
-        )}
+            {currentPhase === 0 && (
+              <CalibrationPage
+                calibration={calibration}
+                fallbackCalibration={lastValidCalibration}
+                colab={colab}
+                calibrationImport={calibrationImport}
+                dictionaries={dictionaries}
+                busy={calBusy}
+                dropEnabled={!anyModalOpen}
+                progressPct={progressPct}
+                progressDetail={progressDetail}
+                logs={logs}
+                onChangeCalibration={handleChangeCalibration}
+                onChangeColab={(patch) => setColab((prev) => ({ ...prev, ...patch }))}
+                onChangeImport={setCalibrationImport}
+                onOpenColabSettings={() => setColabModalOpen(true)}
+                onStartCalibration={handleStartCalibration}
+                onCancelCalibration={handleCancelCalibration}
+                onClearLogs={() => setLogs([])}
+                onCalibrationReady={(result, suggestedHom, autoAdvance) => {
+                  setCalResult(result);
+                  resetDownstreamFromCalibration();
+                  applySuggestedHomographyOutput(suggestedHom);
+                  if (autoAdvance) setCurrentPhase(1);
+                }}
+                onNotify={notify}
+              />
+            )}
 
-        {currentPhase === 2 && preparedImage && (
-          <PointPage
-            imageUrl={preparedImage.imageUrl}
-            imageWidth={preparedImage.width}
-            imageHeight={preparedImage.height}
-            homography={homography}
-            points={points}
-            loupeEnabled={loupeEnabled}
-            onChangePoints={setPoints}
-            onToggleLoupe={setLoupeEnabled}
-            onSaved={(comp) => {
-              setCompletion(comp);
-              setMeasureSegments([]);
-              setCurrentPhase(3);
-            }}
-            onNotify={notify}
-            onBack={() => setCurrentPhase(1)}
-          />
-        )}
+            {currentPhase === 1 && (
+              <HomographyPage
+                calibration={calResult}
+                homography={homography}
+                fallbackHomography={lastValidHomography}
+                resolutionChoice={resolutionChoice}
+                dropEnabled={!anyModalOpen}
+                onChangeHomography={handleChangeHomography}
+                onChangeResolutionChoice={setResolutionChoice}
+                onPreparedImage={(info) => {
+                  setPreparedImage(info);
+                  setPoints([]);
+                  setCompletion(null);
+                  setMeasureSegments([]);
+                  setCurrentPhase(2);
+                }}
+                onNotify={notify}
+                onBack={() => setCurrentPhase(0)}
+              />
+            )}
 
-        {currentPhase === 3 && completion && (
-          <CompletionPage
-            completion={completion}
-            measureSegments={measureSegments}
-            onChangeMeasureSegments={setMeasureSegments}
-            onAppliedTestImage={(warpedUrl, warpedScale) => {
-              setMeasureSegments([]);
-              setCompletion((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      warped_preview_url: warpedUrl,
-                      diagnostics: prev.diagnostics
-                        ? { ...prev.diagnostics, warped_scale: warpedScale }
-                        : prev.diagnostics,
-                    }
-                  : prev
-              );
-            }}
-            onNotify={notify}
-            onBackToSettings={() => setCurrentPhase(1)}
-            onReselectPoints={preparedImage ? () => setCurrentPhase(2) : undefined}
-          />
+            {currentPhase === 2 && preparedImage && (
+              <PointPage
+                imageUrl={preparedImage.imageUrl}
+                imageWidth={preparedImage.width}
+                imageHeight={preparedImage.height}
+                homography={homography}
+                points={points}
+                loupeEnabled={loupeEnabled}
+                onChangePoints={setPoints}
+                onToggleLoupe={setLoupeEnabled}
+                onSaved={(comp) => {
+                  setCompletion(comp);
+                  setMeasureSegments([]);
+                  setCurrentPhase(3);
+                }}
+                onNotify={notify}
+                onBack={() => setCurrentPhase(1)}
+              />
+            )}
+
+            {currentPhase === 3 && completion && (
+              <CompletionPage
+                completion={completion}
+                measureSegments={measureSegments}
+                onChangeMeasureSegments={setMeasureSegments}
+                onAppliedTestImage={(warpedUrl, warpedScale) => {
+                  setMeasureSegments([]);
+                  setCompletion((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          warped_preview_url: warpedUrl,
+                          diagnostics: prev.diagnostics
+                            ? { ...prev.diagnostics, warped_scale: warpedScale }
+                            : prev.diagnostics,
+                        }
+                      : prev
+                  );
+                }}
+                onNotify={notify}
+                onBackToSettings={() => setCurrentPhase(1)}
+                onReselectPoints={preparedImage ? () => setCurrentPhase(2) : undefined}
+              />
+            )}
+          </>
         )}
       </div>
 

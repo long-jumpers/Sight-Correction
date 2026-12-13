@@ -57,6 +57,12 @@ export interface ColabStatus {
 export type DiagnosticStatus = "good" | "warn" | "danger" | "neutral";
 
 export interface CalibrationDiagnostics {
+  width?: number;
+  height?: number;
+  fx?: number;
+  fy?: number;
+  cx?: number;
+  cy?: number;
   hfov_deg: number;
   rmse: {
     px: number | null;
@@ -181,6 +187,15 @@ export interface HomographyCompletion {
   bundle_exists: boolean;
   warped_preview_url: string;
   diagnostics?: HomographyDiagnostics;
+}
+
+export interface VerifyHomographyData {
+  output_path: string;
+  has_embedded_metadata: boolean;
+  matrix: number[][];
+  matrix_text: string;
+  diagnostics?: HomographyDiagnostics;
+  calibration_diagnostics?: CalibrationDiagnostics | null;
 }
 
 export interface InitialStateResponse {
@@ -333,6 +348,23 @@ type PyWebViewApi = {
       clamped: boolean;
     };
   }>;
+  verify_load_homography: (
+    path_str: string
+  ) => Promise<{ ok: boolean; error?: string } & Partial<VerifyHomographyData>>;
+  verify_apply_image: (image_path_str: string) => Promise<{
+    ok: boolean;
+    error?: string;
+    warped_preview_url?: string;
+    warped_scale?: {
+      mm_per_px: number;
+      width_px: number;
+      height_px: number;
+      clamped: boolean;
+    };
+  }>;
+  verify_save_warped_image: (
+    target_path_str?: string
+  ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
 };
 
 declare global {
