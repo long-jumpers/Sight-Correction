@@ -66,6 +66,7 @@ def main(*, dev_server: bool = False, debug: bool = False) -> None:
         width=1280,
         height=860,
         min_size=(1120, 740),
+        maximized=True,
         background_color="#FFFFFF",
         text_select=False,
         confirm_close=False,
