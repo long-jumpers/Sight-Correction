@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -111,9 +112,10 @@ class HomographyComputeError(ValueError):
 # Loading
 # --------------------------------------------------------------------------
 
-def load_homography_file(path: Path) -> tuple[np.ndarray, bool]:
-    """Return ``(matrix, has_embedded_metadata)`` from a NPY/NPZ file."""
+def load_homography_with_metadata(path: Path) -> tuple[np.ndarray, bool, dict[str, Any]]:
+    """Return ``(matrix, has_embedded_metadata, metadata)`` from a NPY/NPZ file."""
     has_embedded_metadata = False
+    metadata: dict[str, Any] = {}
     if path.suffix.lower() == ".npy":
         loaded_array = np.load(path, allow_pickle=False)
         if loaded_array.dtype.names and "homography_matrix" in loaded_array.dtype.names:
@@ -121,9 +123,10 @@ def load_homography_file(path: Path) -> tuple[np.ndarray, bool]:
             if "metadata_json" in loaded_array.dtype.names:
                 raw_metadata = loaded_array["metadata_json"]
                 metadata_text = str(raw_metadata.item() if raw_metadata.shape == () else raw_metadata.flat[0])
-                metadata = json.loads(metadata_text)
-                if not isinstance(metadata, dict):
+                parsed = json.loads(metadata_text)
+                if not isinstance(parsed, dict):
                     raise ValueError("NPY内の設定情報の形式が正しくありません。")
+                metadata = parsed
                 has_embedded_metadata = True
         else:
             matrix = np.asarray(loaded_array, dtype=np.float64)
@@ -141,14 +144,41 @@ def load_homography_file(path: Path) -> tuple[np.ndarray, bool]:
             if "metadata_json" in archive.files:
                 raw_metadata = archive["metadata_json"]
                 metadata_text = str(raw_metadata.item() if raw_metadata.shape == () else raw_metadata.flat[0])
-                metadata = json.loads(metadata_text)
-                if isinstance(metadata, dict):
+                parsed = json.loads(metadata_text)
+                if isinstance(parsed, dict):
+                    metadata = parsed
                     has_embedded_metadata = True
+            # Fill missing fields directly from NPZ arrays if available
+            if "image_size" not in metadata and "image_size" in archive.files:
+                arr = np.asarray(archive["image_size"]).ravel()
+                if arr.size >= 2:
+                    metadata["image_size"] = [int(arr[0]), int(arr[1])]
+            if "camera_matrix" not in metadata and "camera_matrix" in archive.files:
+                metadata["camera_matrix"] = np.asarray(archive["camera_matrix"], dtype=np.float64).tolist()
+            if "undistort_camera_matrix" not in metadata and "undistort_camera_matrix" in archive.files:
+                metadata["undistort_camera_matrix"] = np.asarray(
+                    archive["undistort_camera_matrix"], dtype=np.float64
+                ).tolist()
+            if "image_points_undistorted_px" not in metadata and "image_points_undistorted_px" in archive.files:
+                metadata["image_points_undistorted_px"] = np.asarray(
+                    archive["image_points_undistorted_px"], dtype=np.float64
+                ).tolist()
+            if "plane_width_m" not in metadata and "plane_size_m" in archive.files:
+                arr = np.asarray(archive["plane_size_m"], dtype=np.float64).ravel()
+                if arr.size >= 2:
+                    metadata["plane_width_m"] = float(arr[0])
+                    metadata["plane_height_m"] = float(arr[1])
     else:
         raise ValueError(".npy または .npz のホモグラフィ行列を選択してください。")
     if matrix.shape != (3, 3) or not np.isfinite(matrix).all():
         raise ValueError("ホモグラフィ行列は有限値の3×3配列である必要があります。")
-    return matrix, has_embedded_metadata
+    return matrix, has_embedded_metadata, metadata
+
+
+def load_homography_file(path: Path) -> tuple[np.ndarray, bool]:
+    """Return ``(matrix, has_embedded_metadata)`` from a NPY/NPZ file."""
+    matrix, has_meta, _ = load_homography_with_metadata(path)
+    return matrix, has_meta
 
 
 # --------------------------------------------------------------------------
@@ -366,6 +396,284 @@ def save_homography(output_path: Path, matrix: np.ndarray, metadata: dict[str, A
     return text_path
 
 
+def _local_mm_per_px(matrix: np.ndarray, u: float, v: float) -> float | None:
+    """Return isotropic physical scale (mm/px) at image coordinate (u, v) via Jacobian."""
+    h = np.asarray(matrix, dtype=np.float64)
+    w = float(h[2, 0] * u + h[2, 1] * v + h[2, 2])
+    if not math.isfinite(w) or abs(w) <= 1e-12:
+        return None
+    x_num = float(h[0, 0] * u + h[0, 1] * v + h[0, 2])
+    y_num = float(h[1, 0] * u + h[1, 1] * v + h[1, 2])
+    inv_w2 = 1.0 / (w * w)
+    dX_du = (h[0, 0] * w - x_num * h[2, 0]) * inv_w2
+    dX_dv = (h[0, 1] * w - x_num * h[2, 1]) * inv_w2
+    dY_du = (h[1, 0] * w - y_num * h[2, 0]) * inv_w2
+    dY_dv = (h[1, 1] * w - y_num * h[2, 1]) * inv_w2
+    det_j = abs(dX_du * dY_dv - dX_dv * dY_du)
+    if not math.isfinite(det_j) or det_j <= 0.0:
+        return None
+    return math.sqrt(det_j) * 1000.0
+
+
+def _project_point_m(matrix: np.ndarray, u: float, v: float) -> tuple[float, float] | None:
+    h = np.asarray(matrix, dtype=np.float64)
+    w = float(h[2, 0] * u + h[2, 1] * v + h[2, 2])
+    if not math.isfinite(w) or abs(w) <= 1e-12:
+        return None
+    x = float(h[0, 0] * u + h[0, 1] * v + h[0, 2]) / w
+    y = float(h[1, 0] * u + h[1, 1] * v + h[1, 2]) / w
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return x, y
+
+
+def _is_convex_quad(pts: list[tuple[float, float]]) -> bool:
+    if len(pts) != 4:
+        return False
+    signs: list[int] = []
+    for i in range(4):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % 4]
+        x2, y2 = pts[(i + 2) % 4]
+        cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
+        if not math.isfinite(cross) or abs(cross) <= 1e-12:
+            return False
+        signs.append(1 if cross > 0 else -1)
+    return len(set(signs)) == 1
+
+
+def evaluate_homography_diagnostics(
+    matrix: np.ndarray,
+    *,
+    image_size: tuple[int, int] | None = None,
+    camera_matrix: np.ndarray | None = None,
+    source_points: list[tuple[float, float]] | np.ndarray | None = None,
+    plane_size_m: tuple[float, float] | None = None,
+) -> dict[str, Any]:
+    """Compute the 6 homography diagnostic metrics and evaluations."""
+    h = np.asarray(matrix, dtype=np.float64)
+
+    # Normalize sign using image center (or origin) so w > 0 for orientation check
+    w_img = int(image_size[0]) if image_size and image_size[0] > 0 else None
+    h_img = int(image_size[1]) if image_size and image_size[1] > 0 else None
+
+    # 1 & 3. Physical resolution (mm/px) & Perspective scale ratio
+    center_mm_per_px: float | None = None
+    min_mm_per_px: float | None = None
+    max_mm_per_px: float | None = None
+    scale_ratio: float | None = None
+    scale_status, scale_label = "neutral", "未計測"
+
+    # 2. Transformed field-of-view size along image center lines
+    fov_width_m: float | None = None
+    fov_height_m: float | None = None
+
+    # 6. Transformation sanity (vanishing line / det(H) < 0 / convex quad)
+    same_sign_w: bool | None = None
+    det_negative: bool | None = None
+    convex_quad: bool | None = None
+    sanity_issues: list[str] = []
+
+    if w_img is not None and h_img is not None:
+        max_u = float(max(0, w_img - 1))
+        max_v = float(max(0, h_img - 1))
+        corners_img = [(0.0, 0.0), (max_u, 0.0), (max_u, max_v), (0.0, max_v)]
+        corner_ws = [float(h[2, 0] * u + h[2, 1] * v + h[2, 2]) for u, v in corners_img]
+        all_pos = all(w > 1e-9 for w in corner_ws)
+        all_neg = all(w < -1e-9 for w in corner_ws)
+        same_sign_w = all_pos or all_neg
+
+        h_signed = -h if all_neg else h
+        det_val = float(np.linalg.det(h_signed))
+        det_negative = bool(math.isfinite(det_val) and det_val < 0.0)
+
+        projected_corners: list[tuple[float, float]] = []
+        if same_sign_w:
+            for u, v in corners_img:
+                pt = _project_point_m(h_signed, u, v)
+                if pt is not None:
+                    projected_corners.append(pt)
+        convex_quad = len(projected_corners) == 4 and _is_convex_quad(projected_corners)
+
+        if not same_sign_w:
+            sanity_issues.append("発散(消失線)")
+        if not det_negative:
+            sanity_issues.append("反転")
+        if same_sign_w and not convex_quad:
+            sanity_issues.append("ねじれ")
+
+        # Sample center & 5x5 grid across the image
+        cu, cv_mid = max_u / 2.0, max_v / 2.0
+        center_mm_per_px = _local_mm_per_px(h_signed, cu, cv_mid)
+        if same_sign_w:
+            us = np.linspace(0.0, max_u, 5, dtype=np.float64)
+            vs = np.linspace(0.0, max_v, 5, dtype=np.float64)
+            grid_scales: list[float] = []
+            for gv in vs:
+                for gu in us:
+                    s = _local_mm_per_px(h_signed, float(gu), float(gv))
+                    if s is not None:
+                        grid_scales.append(s)
+            if grid_scales:
+                min_mm_per_px = min(grid_scales)
+                max_mm_per_px = max(grid_scales)
+                if min_mm_per_px > 0.0:
+                    scale_ratio = max_mm_per_px / min_mm_per_px
+                    if scale_ratio <= 2.5:
+                        scale_status, scale_label = "good", "良好"
+                    elif scale_ratio <= 5.0:
+                        scale_status, scale_label = "warn", "やや大"
+                    else:
+                        scale_status, scale_label = "danger", "歪み大"
+        else:
+            scale_status, scale_label = "danger", "発散"
+
+        # Transformed FOV along center horizontal & vertical lines
+        p_left = _project_point_m(h_signed, 0.0, cv_mid)
+        p_right = _project_point_m(h_signed, max_u, cv_mid)
+        p_top = _project_point_m(h_signed, cu, 0.0)
+        p_bottom = _project_point_m(h_signed, cu, max_v)
+        if p_left is not None and p_right is not None:
+            fov_width_m = math.hypot(p_right[0] - p_left[0], p_right[1] - p_left[1])
+        if p_top is not None and p_bottom is not None:
+            fov_height_m = math.hypot(p_bottom[0] - p_top[0], p_bottom[1] - p_top[1])
+    else:
+        det_val = float(np.linalg.det(h))
+        det_negative = bool(math.isfinite(det_val) and det_val < 0.0)
+        if not det_negative:
+            sanity_issues.append("反転")
+
+    if w_img is not None and h_img is not None:
+        sanity_ok = bool(same_sign_w and det_negative and convex_quad)
+        sanity_status = "good" if sanity_ok else "danger"
+        sanity_label = "正常" if sanity_ok else "異常"
+    else:
+        sanity_ok = bool(det_negative)
+        sanity_status = "neutral" if det_negative else "danger"
+        sanity_label = "一部未計測" if det_negative else "異常"
+
+    # 4. Camera tilt / obliqueness from K^-1 H^-1
+    tilt_deg: float | None = None
+    pan_deg: float | None = None
+    pitch_deg: float | None = None
+    tilt_status, tilt_label = "neutral", "未計測"
+    if camera_matrix is not None:
+        try:
+            k_mat = np.asarray(camera_matrix, dtype=np.float64)
+            if k_mat.shape == (3, 3) and abs(float(np.linalg.det(h))) > 1e-12 and abs(float(np.linalg.det(k_mat))) > 1e-12:
+                h_inv = np.linalg.inv(h)
+                m_mat = np.linalg.inv(k_mat) @ h_inv
+                r1 = m_mat[:, 0]
+                r2 = m_mat[:, 1]
+                n1 = float(np.linalg.norm(r1))
+                n2 = float(np.linalg.norm(r2))
+                if n1 > 1e-12 and n2 > 1e-12:
+                    r1_u = r1 / n1
+                    r2_u = r2 / n2
+                    normal = np.cross(r1_u, r2_u)
+                    n_norm = float(np.linalg.norm(normal))
+                    if n_norm > 1e-12:
+                        normal = normal / n_norm
+                        if normal[2] < 0.0:
+                            normal = -normal
+                        nz = max(-1.0, min(1.0, float(normal[2])))
+                        tilt_deg = math.degrees(math.acos(nz))
+                        pan_deg = math.degrees(math.atan2(float(normal[0]), nz))
+                        pitch_deg = math.degrees(math.atan2(float(normal[1]), nz))
+                        if tilt_deg <= 15.0:
+                            tilt_status, tilt_label = "good", "良好"
+                        elif tilt_deg <= 30.0:
+                            tilt_status, tilt_label = "warn", "やや斜め"
+                        else:
+                            tilt_status, tilt_label = "danger", "斜め大"
+        except np.linalg.LinAlgError:
+            pass
+
+    # 5. Reference plane occupancy (%)
+    occupancy_pct: float | None = None
+    occ_status, occ_label = "neutral", "未計測"
+    if source_points is not None and w_img is not None and h_img is not None:
+        pts_arr = np.asarray(source_points, dtype=np.float64).reshape(-1, 2)
+        if pts_arr.shape == (4, 2) and np.isfinite(pts_arr).all():
+            xs = pts_arr[:, 0]
+            ys = pts_arr[:, 1]
+            area_px = 0.5 * abs(float(np.sum(xs * np.roll(ys, -1) - np.roll(xs, -1) * ys)))
+            occupancy_pct = (area_px / float(w_img * h_img)) * 100.0
+            if occupancy_pct >= 15.0:
+                occ_status, occ_label = "good", "良好"
+            elif occupancy_pct >= 5.0:
+                occ_status, occ_label = "warn", "やや小"
+            else:
+                occ_status, occ_label = "danger", "小"
+
+    return {
+        "resolution": {
+            "center_mm_per_px": center_mm_per_px,
+            "min_mm_per_px": min_mm_per_px,
+            "max_mm_per_px": max_mm_per_px,
+        },
+        "fov": {
+            "width_m": fov_width_m,
+            "height_m": fov_height_m,
+            "plane_width_m": float(plane_size_m[0]) if plane_size_m else None,
+            "plane_height_m": float(plane_size_m[1]) if plane_size_m else None,
+        },
+        "scale_ratio": {
+            "ratio": scale_ratio,
+            "status": scale_status,
+            "label": scale_label,
+        },
+        "camera_tilt": {
+            "tilt_deg": tilt_deg,
+            "pan_deg": pan_deg,
+            "pitch_deg": pitch_deg,
+            "status": tilt_status,
+            "label": tilt_label,
+        },
+        "occupancy": {
+            "pct": occupancy_pct,
+            "status": occ_status,
+            "label": occ_label,
+        },
+        "sanity": {
+            "ok": sanity_ok,
+            "same_sign_w": same_sign_w,
+            "det_negative": det_negative,
+            "convex_quad": convex_quad,
+            "issues": sanity_issues,
+            "status": sanity_status,
+            "label": sanity_label,
+        },
+    }
+
+
+def evaluate_homography_from_metadata(matrix: np.ndarray, metadata: dict[str, Any]) -> dict[str, Any]:
+    """Build homography diagnostics from a metadata dict (for both save & load flows)."""
+    img_size_raw = metadata.get("image_size")
+    image_size: tuple[int, int] | None = None
+    if isinstance(img_size_raw, (list, tuple)) and len(img_size_raw) >= 2:
+        image_size = (int(img_size_raw[0]), int(img_size_raw[1]))
+
+    k_raw = metadata.get("undistort_camera_matrix") or metadata.get("camera_matrix")
+    camera_matrix = np.asarray(k_raw, dtype=np.float64) if k_raw is not None else None
+
+    src_raw = metadata.get("image_points_undistorted_px")
+    plane_w = metadata.get("plane_width_m")
+    plane_h = metadata.get("plane_height_m")
+    plane_size = (
+        (float(plane_w), float(plane_h))
+        if isinstance(plane_w, (int, float)) and isinstance(plane_h, (int, float))
+        else None
+    )
+    return evaluate_homography_diagnostics(
+        matrix,
+        image_size=image_size,
+        camera_matrix=camera_matrix,
+        source_points=src_raw,
+        plane_size_m=plane_size,
+    )
+
+
 def format_homography_summary(matrix: np.ndarray, metadata: dict[str, Any]) -> str:
     matrix_rows = [
         "[ " + ",  ".join(str(float(value)) for value in row) + " ]"
@@ -434,6 +742,126 @@ def format_homography_summary(matrix: np.ndarray, metadata: dict[str, Any]) -> s
 
 def format_matrix(matrix: np.ndarray, precision: str = ".8g") -> str:
     return "\n".join("[ " + ",  ".join(f"{value:{precision}}" for value in row) + " ]" for row in matrix)
+
+
+def warp_full_image_with_scale(
+    image: np.ndarray,
+    matrix: np.ndarray,
+    points: list[tuple[float, float]],
+    width_m: float,
+    height_m: float,
+    *,
+    target_mm_per_px: float | None = None,
+    max_dimension: int = 8000,
+) -> tuple[np.ndarray | None, dict[str, Any] | None]:
+    """Warp the full image using the homography-derived physical scale (mm/px).
+
+    Returns ``(warped_image, scale_info)`` where ``scale_info`` contains
+    ``mm_per_px``, ``width_px``, ``height_px``, and ``clamped``.
+    """
+    if len(points) != 4 or width_m <= 0 or height_m <= 0 or image.size == 0:
+        return None, None
+    try:
+        img_h, img_w = image.shape[:2]
+        h = np.asarray(matrix, dtype=np.float64)
+        if h.shape != (3, 3) or not np.isfinite(h).all():
+            return None, None
+
+        src_w = [float(h[2, 0] * u + h[2, 1] * v + h[2, 2]) for u, v in points]
+        if min(src_w) < 0 and max(src_w) < 0:
+            h = -h
+            src_w = [-w for w in src_w]
+        min_src_w = min(src_w)
+        if min_src_w <= 1e-9:
+            return None, None
+
+        mm_per_px = target_mm_per_px
+        if mm_per_px is None or not math.isfinite(mm_per_px) or mm_per_px <= 0.0:
+            cu = float(max(0, img_w - 1)) / 2.0
+            cv_mid = float(max(0, img_h - 1)) / 2.0
+            mm_per_px = _local_mm_per_px(h, cu, cv_mid)
+        if mm_per_px is None or not math.isfinite(mm_per_px) or mm_per_px <= 0.0:
+            p_lb, p_rb = points[0], points[1]
+            w_px_fallback = float(np.linalg.norm(np.array(p_rb) - np.array(p_lb)))
+            if w_px_fallback <= 0:
+                return None, None
+            mm_per_px = (width_m / w_px_fallback) * 1000.0
+
+        px_per_m = 1000.0 / float(mm_per_px)
+        m_to_px = np.array(
+            [[px_per_m, 0.0, 0.0], [0.0, -px_per_m, 0.0], [0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        )
+        h0 = m_to_px @ h
+        w_px = width_m * px_per_m
+        h_px = height_m * px_per_m
+
+        img_corners = [
+            (0.0, 0.0),
+            (float(max(0, img_w - 1)), 0.0),
+            (float(max(0, img_w - 1)), float(max(0, img_h - 1))),
+            (0.0, float(max(0, img_h - 1))),
+        ]
+        min_img_w = min(float(h[2, 0] * u + h[2, 1] * v + h[2, 2]) for u, v in img_corners)
+
+        use_plane_bounds = True
+        x_min = x_max = y_min = y_max = 0.0
+        if min_img_w > 0.05 * min_src_w:
+            corners = np.float32([[0, 0], [img_w, 0], [img_w, img_h], [0, img_h]]).reshape(-1, 1, 2)
+            transformed = cv2.perspectiveTransform(corners, h0)
+            if np.isfinite(transformed).all():
+                x_min_c, y_min_c = np.min(transformed[:, 0, :], axis=0)
+                x_max_c, y_max_c = np.max(transformed[:, 0, :], axis=0)
+                span_w_c = float(x_max_c - x_min_c)
+                span_h_c = float(y_max_c - y_min_c)
+                max_plane_dim = max(w_px, h_px)
+                if (
+                    span_w_c > 0
+                    and span_h_c > 0
+                    and span_w_c <= max_plane_dim * 10.0
+                    and span_h_c <= max_plane_dim * 10.0
+                ):
+                    x_min, x_max = float(x_min_c), float(x_max_c)
+                    y_min, y_max = float(y_min_c), float(y_max_c)
+                    use_plane_bounds = False
+
+        if use_plane_bounds:
+            margin_x = w_px * 0.2
+            margin_y = h_px * 0.2
+            x_min, x_max = -margin_x, w_px + margin_x
+            y_min, y_max = -h_px - margin_y, margin_y
+
+        span_w = float(x_max - x_min)
+        span_h = float(y_max - y_min)
+        if span_w <= 0 or span_h <= 0 or not np.isfinite(span_w) or not np.isfinite(span_h):
+            return None, None
+
+        downscale = min(1.0, float(max_dimension) / max(span_w, span_h))
+        clamped = downscale < 1.0 - 1e-9
+        out_w = max(1, int(round(span_w * downscale)))
+        out_h = max(1, int(round(span_h * downscale)))
+        actual_mm_per_px = float(mm_per_px) / downscale
+
+        translation = np.array([[1.0, 0.0, -x_min], [0.0, 1.0, -y_min], [0.0, 0.0, 1.0]], dtype=np.float64)
+        s_mat = np.array([[downscale, 0.0, 0.0], [0.0, downscale, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        h_total = s_mat @ translation @ h0
+
+        warped = cv2.warpPerspective(
+            image,
+            h_total,
+            (out_w, out_h),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(28, 28, 30),
+        )
+        return warped, {
+            "mm_per_px": actual_mm_per_px,
+            "width_px": out_w,
+            "height_px": out_h,
+            "clamped": clamped,
+        }
+    except Exception:
+        return None, None
 
 
 def warp_full_image_for_preview(

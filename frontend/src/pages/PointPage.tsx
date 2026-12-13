@@ -82,6 +82,7 @@ export const PointPage: React.FC<PointPageProps> = ({
         bundle_path: res.bundle_path || "",
         bundle_exists: Boolean(res.bundle_exists),
         warped_preview_url: res.warped_preview_url || "",
+        diagnostics: res.diagnostics,
       });
       const savedName = (res.output_path || "").split(/[\\/]/).pop() || "homography_matrix.npy";
       onNotify(`${savedName} ほか関連ファイルを保存しました`, "success", "保存完了");

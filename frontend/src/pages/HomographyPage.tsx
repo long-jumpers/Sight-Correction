@@ -200,6 +200,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
         bundle_path: res.bundle_path || "",
         bundle_exists: Boolean(res.bundle_exists),
         warped_preview_url: "",
+        diagnostics: res.diagnostics,
       });
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "danger");

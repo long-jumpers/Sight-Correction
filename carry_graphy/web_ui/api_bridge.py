@@ -33,17 +33,20 @@ from ..core.homography import (
     align_to_reference_resolution,
     build_metadata,
     compute_homography,
+    evaluate_homography_from_metadata,
     format_matrix,
     homography_bundle_path,
     homography_output_paths,
     homography_summary_txt_path,
     load_homography_file,
+    load_homography_with_metadata,
     parse_plane_size,
     read_image_color,
     resolve_homography_output_plan,
     save_homography,
     save_image_color,
     warp_full_image_for_preview,
+    warp_full_image_with_scale,
 )
 from ..core.settings import SettingsStore, get_section
 from ..paths import APP_DIR, DEFAULT_RESULTS_DIR
@@ -936,11 +939,19 @@ class CarryGraphyApi:
         if path.suffix.lower() not in HOMOGRAPHY_FILE_EXTENSIONS:
             return {"ok": False, "error": ".npy または .npz ファイルを選択してください。"}
         try:
-            matrix, has_meta = load_homography_file(path)
+            matrix, has_meta, metadata = load_homography_with_metadata(path)
             self._output_path = path
             self._warped_image = None
             txt_path = homography_summary_txt_path(path)
             bundle_path = homography_bundle_path(path)
+            if not metadata and bundle_path != path and bundle_path.is_file():
+                try:
+                    _, _, sibling_meta = load_homography_with_metadata(bundle_path)
+                    if sibling_meta:
+                        metadata = sibling_meta
+                except Exception:
+                    pass
+            diagnostics = evaluate_homography_from_metadata(matrix, metadata)
             return {
                 "ok": True,
                 "loaded": True,
@@ -953,6 +964,7 @@ class CarryGraphyApi:
                 "bundle_path": str(bundle_path),
                 "bundle_exists": bundle_path.is_file(),
                 "warped_preview_url": "",
+                "diagnostics": diagnostics,
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -1011,10 +1023,20 @@ class CarryGraphyApi:
             return {"ok": False, "error": f"保存に失敗しました: {exc}"}
 
         self._output_path = output_path
-        warped = warp_full_image_for_preview(self._undistorted_image, pts, width_m, height_m)
+        diagnostics = evaluate_homography_from_metadata(matrix, metadata)
+        target_mm_per_px = diagnostics["resolution"]["center_mm_per_px"]
+        warped, warp_scale_info = warp_full_image_with_scale(
+            self._undistorted_image,
+            matrix,
+            pts,
+            width_m,
+            height_m,
+            target_mm_per_px=target_mm_per_px,
+        )
         self._warped_image = warped
         warped_url = self.image_server.set_image("warped", warped, ext=".png") if warped is not None else ""
         bundle_path = homography_bundle_path(output_path)
+        diagnostics["warped_scale"] = warp_scale_info
 
         return {
             "ok": True,
@@ -1028,6 +1050,7 @@ class CarryGraphyApi:
             "bundle_path": str(bundle_path),
             "bundle_exists": bundle_path.is_file(),
             "warped_preview_url": warped_url,
+            "diagnostics": diagnostics,
         }
 
     def save_warped_image(self, target_path_str: str = "") -> dict[str, Any]:

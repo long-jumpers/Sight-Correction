@@ -123,6 +123,52 @@ export interface CalibrationResult {
   diagnostics: CalibrationDiagnostics;
 }
 
+export interface HomographyDiagnostics {
+  resolution: {
+    center_mm_per_px: number | null;
+    min_mm_per_px: number | null;
+    max_mm_per_px: number | null;
+  };
+  warped_scale?: {
+    mm_per_px: number;
+    width_px: number;
+    height_px: number;
+    clamped: boolean;
+  } | null;
+  fov: {
+    width_m: number | null;
+    height_m: number | null;
+    plane_width_m: number | null;
+    plane_height_m: number | null;
+  };
+  scale_ratio: {
+    ratio: number | null;
+    status: DiagnosticStatus;
+    label: string;
+  };
+  camera_tilt: {
+    tilt_deg: number | null;
+    pan_deg: number | null;
+    pitch_deg: number | null;
+    status: DiagnosticStatus;
+    label: string;
+  };
+  occupancy: {
+    pct: number | null;
+    status: DiagnosticStatus;
+    label: string;
+  };
+  sanity: {
+    ok: boolean;
+    same_sign_w: boolean | null;
+    det_negative: boolean | null;
+    convex_quad: boolean | null;
+    issues: string[];
+    status: DiagnosticStatus;
+    label: string;
+  };
+}
+
 export interface HomographyCompletion {
   loaded: boolean;
   has_embedded_metadata: boolean;
@@ -134,6 +180,7 @@ export interface HomographyCompletion {
   bundle_path: string;
   bundle_exists: boolean;
   warped_preview_url: string;
+  diagnostics?: HomographyDiagnostics;
 }
 
 export interface InitialStateResponse {
