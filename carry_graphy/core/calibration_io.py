@@ -123,8 +123,37 @@ def load_calibration_file(path: Path, resolve_metadata: MetadataResolver | None 
     }
 
 
-def read_calibration_result(output: Path) -> dict[str, object]:
-    result_path = output / "calibration.npz"
+def calibration_output_paths(output_dir: Path, suffix: str = "") -> tuple[Path, Path]:
+    """Return ``(npz_path, summary_txt_path)`` for a calibration output folder."""
+    return (
+        output_dir / f"calibration{suffix}.npz",
+        output_dir / f"calibration_summary{suffix}.txt",
+    )
+
+
+def resolve_calibration_output_plan(output_dir: Path) -> dict[str, Any]:
+    """Check default calibration output files and propose the next free numbered suffix."""
+    default_npz, default_txt = calibration_output_paths(output_dir, "")
+    existing = [p.name for p in (default_npz, default_txt) if p.exists()]
+    idx = 2
+    while True:
+        suffix = f"_{idx}"
+        cand_npz, cand_txt = calibration_output_paths(output_dir, suffix)
+        if not cand_npz.exists() and not cand_txt.exists():
+            break
+        idx += 1
+    return {
+        "output_dir": str(output_dir),
+        "has_conflict": bool(existing),
+        "existing_files": existing,
+        "default_files": [default_npz.name, default_txt.name],
+        "next_suffix": f"_{idx}",
+        "next_files": [cand_npz.name, cand_txt.name],
+    }
+
+
+def read_calibration_result(output: Path, filename: str = "calibration.npz") -> dict[str, object]:
+    result_path = output / filename
     if not result_path.is_file():
         raise ValueError(f"結果ファイルがありません: {result_path}")
     return load_calibration_file(result_path)
@@ -330,7 +359,11 @@ def evaluate_calibration_diagnostics(
     }
 
 
-def write_calibration_summary(output: Path, data: dict[str, object]) -> Path:
+def write_calibration_summary(
+    output: Path,
+    data: dict[str, object],
+    filename: str = "calibration_summary.txt",
+) -> Path:
     camera_matrix = np.asarray(data["camera_matrix"], dtype=np.float64)
     distortion = np.asarray(data["distortion"], dtype=np.float64).ravel()
     width = int(data["width"])
@@ -400,7 +433,7 @@ def write_calibration_summary(output: Path, data: dict[str, object]) -> Path:
         + "\n".join(distortion_lines)
         + "\n"
     )
-    summary_path = output / "calibration_summary.txt"
+    summary_path = output / filename
     summary_path.write_text(text, encoding="utf-8")
     return summary_path
 

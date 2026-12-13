@@ -45,6 +45,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
 }) => {
   const [busy, setBusy] = useState(false);
   const [dragImage, setDragImage] = useState(false);
+  const [importDrag, setImportDrag] = useState(false);
   const [preview, setPreview] = useState<{ url: string; w: number; h: number } | null>(null);
   const [mismatch, setMismatch] = useState<{
     imageSize: [number, number];
@@ -122,7 +123,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
 
   const handlePickOutput = async () => {
     const api = await waitForApi();
-    const res = await api.pick_file("save_homography", homography.output, "homography_matrix.npy");
+    const res = await api.pick_file("homography_folder", homography.output);
     if (res.ok && !res.cancelled && res.path) onChangeHomography({ output: res.path });
   };
 
@@ -144,7 +145,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
       return;
     }
     if (!homography.output.trim()) {
-      onNotify("出力先（.npy）を指定してください。", "warning");
+      onNotify("出力フォルダを指定してください。", "warning");
       return;
     }
     setBusy(true);
@@ -417,8 +418,27 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
         </div>
       </div>
 
-      {/* Right Column (2): Calibration Diagnostics (expanded) + Output Settings + Actions */}
+      {/* Right Column (2): 1. Output Folder | 2. Calibration Diagnostics | 3. Existing Data | 4. Actions */}
       <div className="min-h-0 flex flex-col gap-3.5">
+        {/* 1. Output Folder */}
+        <div className="glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3">
+          <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
+          <ScrollablePathInput
+            value={homography.output}
+            onChange={(e) => onChangeHomography({ output: e.target.value })}
+            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+          />
+          <button
+            type="button"
+            onClick={() => void handlePickOutput()}
+            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+            参照
+          </button>
+        </div>
+
+        {/* 2. Calibration Diagnostics */}
         {calibration && diag ? (
           <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
@@ -669,61 +689,50 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
           </div>
         )}
 
-        <div className="glass-panel rounded-2xl p-4 shrink-0 space-y-3">
-          <h2 className="text-[14px] font-bold text-slate-900">出力先設定</h2>
-
-          <div>
-            <div className="text-[12px] font-medium text-slate-700 mb-1">
-              出力先 (.npy)
-            </div>
-            <div className="flex items-center gap-2 rounded-xl glass-subtle px-3 py-1.5">
-              <ScrollablePathInput
-                value={homography.output}
-                onChange={(e) => onChangeHomography({ output: e.target.value })}
-                className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-900 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => void handlePickOutput()}
-                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
-              >
-                <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
-                参照
-              </button>
-            </div>
-          </div>
-
-          <div className="pt-2.5 border-t border-white/60">
-            <div className="text-[12px] font-semibold text-slate-700 mb-1.5">
-              既存のホモグラフィ行列 (.npy / .npz) を読み込む
-            </div>
-            <div className="flex items-center gap-2">
-              <ScrollablePathInput
-                value={homographyImport}
-                onChange={(e) => onChangeImport(e.target.value)}
-                placeholder="homography_matrix.npy / homography_bundle.npz"
-                className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => void handlePickImport()}
-                className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
-              >
-                <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
-                参照
-              </button>
-              <button
-                type="button"
-                disabled={!homographyImport.trim()}
-                onClick={() => void handleImportHomography()}
-                className="btn-compact shrink-0 px-3.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-900 border border-white/80 disabled:opacity-45"
-              >
-                読込
-              </button>
-            </div>
-          </div>
+        {/* 3. Existing Homography Data (1-row independent bar) */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setImportDrag(true);
+          }}
+          onDragLeave={() => setImportDrag(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setImportDrag(false);
+            const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
+            if (f?.path) onChangeImport(f.path);
+          }}
+          className={[
+            "glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-2.5 transition-colors duration-150",
+            importDrag ? "ring-2 ring-blue-500/60 bg-blue-50/70" : "",
+          ].join(" ")}
+        >
+          <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">既存データ</span>
+          <ScrollablePathInput
+            value={homographyImport}
+            onChange={(e) => onChangeImport(e.target.value)}
+            placeholder=".npy / .npz"
+            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+          />
+          <button
+            type="button"
+            onClick={() => void handlePickImport()}
+            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+            参照
+          </button>
+          <button
+            type="button"
+            disabled={!homographyImport.trim()}
+            onClick={() => void handleImportHomography()}
+            className="btn-compact shrink-0 px-3.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-900 border border-white/80 disabled:opacity-45"
+          >
+            読込
+          </button>
         </div>
 
+        {/* 4. Navigation Actions */}
         <div className="glass-panel rounded-2xl px-4 py-3 shrink-0 flex items-center justify-between">
           <button
             type="button"

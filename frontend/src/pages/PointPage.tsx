@@ -1,6 +1,7 @@
 import React, { useCallback, useRef, useState } from "react";
 import { RotateCcw, Undo2 } from "lucide-react";
 import { HomographyCompletion, HomographyForm, waitForApi } from "../api/bridge";
+import { ConflictModalInfo, OverwriteConflictModal } from "../components/OverwriteConflictModal";
 import { isQuadValid, POINT_LABELS, PointCanvas } from "../components/PointCanvas";
 
 interface PointPageProps {
@@ -33,6 +34,7 @@ export const PointPage: React.FC<PointPageProps> = ({
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [zoomLabel, setZoomLabel] = useState("100%");
   const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState<ConflictModalInfo | null>(null);
   const zoomCommandRef = useRef<((factor: number | "fit") => void) | null>(null);
 
   const handleZoomLabelChange = useCallback((label: string) => {
@@ -49,8 +51,8 @@ export const PointPage: React.FC<PointPageProps> = ({
       ? "四角形が交差または極小です。頂点をドラッグして修正してください。"
       : "四隅の指定が完了しました。微調整後「行列を算出して保存」を押してください。";
 
-  const handleSave = async () => {
-    if (!canSave) return;
+  const runSave = async (conflictMode: "overwrite" | "rename") => {
+    setConflict(null);
     setBusy(true);
     try {
       const api = await waitForApi();
@@ -58,7 +60,8 @@ export const PointPage: React.FC<PointPageProps> = ({
         points,
         homography.width,
         homography.height,
-        homography.output
+        homography.output,
+        conflictMode
       );
       if (!res.ok || !res.matrix) {
         onNotify(res.error || "ホモグラフィ行列の保存に失敗しました。", "danger");
@@ -76,10 +79,29 @@ export const PointPage: React.FC<PointPageProps> = ({
         bundle_exists: Boolean(res.bundle_exists),
         warped_preview_url: res.warped_preview_url || "",
       });
-      onNotify(".npy / .txt / homography_bundle.npz を保存しました", "success", "保存完了");
+      const savedName = (res.output_path || "").split(/[\\/]/).pop() || "homography_matrix.npy";
+      onNotify(`${savedName} ほか関連ファイルを保存しました`, "success", "保存完了");
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSave = async () => {
+    if (!canSave) return;
+    if (homography.output.trim()) {
+      const api = await waitForApi();
+      const check = await api.check_homography_output_conflict(homography.output);
+      if (check.ok && check.has_conflict) {
+        setConflict({
+          title: "ホモグラフィ出力先に既存ファイルがあります",
+          outputDir: check.output_dir || homography.output,
+          existingFiles: check.existing_files,
+          nextFiles: check.next_files,
+        });
+        return;
+      }
+    }
+    await runSave("overwrite");
   };
 
   return (
@@ -234,6 +256,15 @@ export const PointPage: React.FC<PointPageProps> = ({
           </div>
         </div>
       </div>
+
+      <OverwriteConflictModal
+        open={conflict !== null}
+        info={conflict}
+        busy={busy}
+        onOverwrite={() => void runSave("overwrite")}
+        onRename={() => void runSave("rename")}
+        onCancel={() => setConflict(null)}
+      />
     </div>
   );
 };

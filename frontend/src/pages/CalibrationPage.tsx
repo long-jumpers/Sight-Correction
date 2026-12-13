@@ -345,9 +345,9 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
 
       {/* Right Column (3): Output Folder + Detailed Settings (Sliders & ArUco Sample) + Run & Existing */}
       <div className="min-h-0 flex flex-col gap-3.5">
-        {/* Output Folder */}
-        <div className="glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-3">
-          <span className="text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
+        {/* 1. Output Folder */}
+        <div className="glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3">
+          <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
           <ScrollablePathInput
             value={calibration.output}
             onChange={(e) => onChangeCalibration({ output: e.target.value })}
@@ -541,140 +541,133 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           </div>
         </div>
 
-        {/* Bottom Split: Run Controls + Progress Bar | Existing Data */}
-        <div className="glass-panel rounded-2xl p-4 grid grid-cols-[7fr_3fr] gap-4 items-stretch">
-          {/* Left: Mode, Colab settings, Start/Cancel, Smooth Gradient Progress */}
-          <div className="flex flex-col justify-between gap-2.5 min-w-0">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex rounded-xl glass-subtle p-1 gap-1">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onChangeColab({ mode: "local" })}
-                  className={[
-                    "px-3 py-1 rounded-lg text-[12px] font-semibold transition-all duration-150",
-                    !isColab
-                      ? "bg-white text-slate-900 shadow-sm"
-                      : "text-slate-600 hover:text-slate-900",
-                  ].join(" ")}
-                >
-                  ローカル
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onChangeColab({ mode: lastColabSubModeRef.current })}
-                  className={[
-                    "px-3 py-1 rounded-lg text-[12px] font-semibold transition-all duration-150",
-                    isColab
-                      ? "bg-white text-blue-700 shadow-sm"
-                      : "text-slate-600 hover:text-slate-900",
-                  ].join(" ")}
-                >
-                  Colab
-                </button>
-              </div>
+        {/* 3. Existing Calibration Data (1-row independent bar) */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setImportDrag(true);
+          }}
+          onDragLeave={() => setImportDrag(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setImportDrag(false);
+            const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
+            if (f?.path) onChangeImport(f.path);
+          }}
+          className={[
+            "glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-2.5 transition-colors duration-150",
+            importDrag ? "ring-2 ring-blue-500/60 bg-blue-50/70" : "",
+          ].join(" ")}
+        >
+          <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">既存データ</span>
+          <ScrollablePathInput
+            value={calibrationImport}
+            onChange={(e) => onChangeImport(e.target.value)}
+            placeholder=".npz / .npy"
+            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+          />
+          <button
+            type="button"
+            onClick={() => void handlePickImport()}
+            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+            参照
+          </button>
+          <button
+            type="button"
+            disabled={busy || !calibrationImport.trim()}
+            onClick={() => void handleImport()}
+            className="btn-compact shrink-0 px-3.5 py-1.5 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-900 border border-white/80 disabled:opacity-45"
+          >
+            読込
+          </button>
+        </div>
 
+        {/* 4. Run Controls + Progress Bar */}
+        <div className="glass-panel rounded-2xl p-4 shrink-0 flex flex-col justify-between gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-xl glass-subtle p-1 gap-1">
               <button
                 type="button"
                 disabled={busy}
-                onClick={onOpenColabSettings}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-subtle hover:bg-white/80 text-[12px] font-semibold text-slate-700"
+                onClick={() => onChangeColab({ mode: "local" })}
+                className={[
+                  "px-3 py-1 rounded-lg text-[12px] font-semibold transition-all duration-150",
+                  !isColab
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900",
+                ].join(" ")}
               >
-                <Settings2 className="w-3.5 h-3.5 text-blue-600" />
-                Colab設定
-                <span className="text-[10px] font-mono text-slate-500">
-                  ({colab.mode === "colab_notebook" ? "NB" : colab.runtime})
-                </span>
+                ローカル
               </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {busy ? (
-                <button
-                  type="button"
-                  onClick={() => void onCancelCalibration()}
-                  className="btn-wide flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[13px] font-semibold shadow-sm"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  解析を中断
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void onStartCalibration()}
-                  className="btn-wide flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  解析開始
-                </button>
-              )}
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between text-[11px] mb-1">
-                <span className="text-slate-700 font-medium truncate pr-2">{progressDetail}</span>
-                <span className="font-mono tabular-nums font-semibold text-slate-800 shrink-0">
-                  {Math.round(progressPct)}%
-                </span>
-              </div>
-              <div className="h-2.5 w-full rounded-full bg-slate-900/10 overflow-hidden p-[1px]">
-                <div
-                  className={[
-                    "h-full rounded-full transition-[width] duration-300 ease-out",
-                    busy ? "progress-gradient-running" : "progress-gradient-idle",
-                  ].join(" ")}
-                  style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Existing Calibration Data */}
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setImportDrag(true);
-            }}
-            onDragLeave={() => setImportDrag(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setImportDrag(false);
-              const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
-              if (f?.path) onChangeImport(f.path);
-            }}
-            className={[
-              "rounded-xl border p-2.5 flex flex-col justify-between gap-2 transition-colors duration-150",
-              importDrag
-                ? "border-blue-500 bg-blue-500/10"
-                : "border-white/70 bg-white/40",
-            ].join(" ")}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-bold text-slate-800">既存データ</span>
               <button
                 type="button"
-                onClick={() => void handlePickImport()}
-                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
+                disabled={busy}
+                onClick={() => onChangeColab({ mode: lastColabSubModeRef.current })}
+                className={[
+                  "px-3 py-1 rounded-lg text-[12px] font-semibold transition-all duration-150",
+                  isColab
+                    ? "bg-white text-blue-700 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900",
+                ].join(" ")}
               >
-                <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
-                参照
+                Colab
               </button>
             </div>
-            <ScrollablePathInput
-              value={calibrationImport}
-              onChange={(e) => onChangeImport(e.target.value)}
-              placeholder=".npz / .npy"
-              className="w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[11px] font-mono text-slate-800 focus:outline-none"
-            />
+
             <button
               type="button"
-              disabled={busy || !calibrationImport.trim()}
-              onClick={() => void handleImport()}
-              className="btn-wide w-full py-1.5 rounded-lg bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white disabled:opacity-45"
+              disabled={busy}
+              onClick={onOpenColabSettings}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-subtle hover:bg-white/80 text-[12px] font-semibold text-slate-700"
             >
-              読込
+              <Settings2 className="w-3.5 h-3.5 text-blue-600" />
+              Colab設定
+              <span className="text-[10px] font-mono text-slate-500">
+                ({colab.mode === "colab_notebook" ? "NB" : colab.runtime})
+              </span>
             </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {busy ? (
+              <button
+                type="button"
+                onClick={() => void onCancelCalibration()}
+                className="btn-wide flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[13px] font-semibold shadow-sm"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                解析を中断
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void onStartCalibration()}
+                className="btn-wide flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                解析開始
+              </button>
+            )}
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between text-[11px] mb-1">
+              <span className="text-slate-700 font-medium truncate pr-2">{progressDetail}</span>
+              <span className="font-mono tabular-nums font-semibold text-slate-800 shrink-0">
+                {Math.round(progressPct)}%
+              </span>
+            </div>
+            <div className="h-2.5 w-full rounded-full bg-slate-900/10 overflow-hidden p-[1px]">
+              <div
+                className={[
+                  "h-full rounded-full transition-[width] duration-300 ease-out",
+                  busy ? "progress-gradient-running" : "progress-gradient-idle",
+                ].join(" ")}
+                style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
+              />
+            </div>
           </div>
         </div>
       </div>

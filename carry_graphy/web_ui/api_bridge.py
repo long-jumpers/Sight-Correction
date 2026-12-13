@@ -24,6 +24,7 @@ from ..core.calibration_io import (
     image_size_from_metadata,
     load_calibration_file,
     read_calibration_result,
+    resolve_calibration_output_plan,
     rmse_quality,
     write_calibration_summary,
 )
@@ -36,9 +37,12 @@ from ..core.homography import (
     compute_homography,
     format_matrix,
     homography_bundle_path,
+    homography_output_paths,
+    homography_summary_txt_path,
     load_homography_file,
     parse_plane_size,
     read_image_color,
+    resolve_homography_output_plan,
     save_homography,
     save_image_color,
     warp_full_image_for_preview,
@@ -50,11 +54,19 @@ from .colab_client import ColabCancelledError, ColabClient
 from .image_server import ImageServer
 
 
-def _derive_homography_output_path(location: Path, *, is_file: bool = False) -> Path:
+def _derive_homography_output_dir(location: Path, *, is_file: bool = False) -> Path:
     resolved = location.resolve()
-    calib_dir = resolved.parent if is_file else resolved
-    base_dir = calib_dir.parent if calib_dir.parent != calib_dir else calib_dir
-    return base_dir / "homography" / "homography_matrix.npy"
+    return resolved.parent if is_file else resolved
+
+
+def _normalize_homography_output_dir(raw: str) -> str:
+    text = raw.strip()
+    if not text:
+        return ""
+    p = Path(text)
+    if p.suffix.lower() in {".npy", ".npz"}:
+        return str(p.parent)
+    return text
 
 
 def _serialize_calibration_data(data: dict[str, Any], source_path: str = "") -> dict[str, Any]:
@@ -167,7 +179,7 @@ class CarryGraphyApi:
             "image": "",
             "width": "",
             "height": "",
-            "output": str(DEFAULT_RESULTS_DIR / "homography" / "homography_matrix.npy"),
+            "output": str(DEFAULT_RESULTS_DIR / "homography"),
         }
         colab_defaults = {
             "mode": "local",
@@ -183,11 +195,14 @@ class CarryGraphyApi:
         self._directories = {
             str(k): str(v) for k, v in get_section(saved, "directories").items() if isinstance(v, str)
         }
+        loaded_hom = {k: str(saved_hom.get(k, v)) for k, v in hom_defaults.items()}
+        if loaded_hom["output"]:
+            loaded_hom["output"] = _normalize_homography_output_dir(loaded_hom["output"])
         return {
             "ok": True,
             "calibration": {k: str(saved_cal.get(k, v)) for k, v in cal_defaults.items()},
             "board": {k: str(saved_board.get(k, v)) for k, v in board_defaults.items()},
-            "homography": {k: str(saved_hom.get(k, v)) for k, v in hom_defaults.items()},
+            "homography": loaded_hom,
             "default_homography_output": hom_defaults["output"],
             "colab": {
                 "mode": str(saved_colab.get("mode", colab_defaults["mode"])),
@@ -243,7 +258,7 @@ class CarryGraphyApi:
             if start_dir and not Path(start_dir).exists():
                 start_dir = str(Path(start_dir).parent) if Path(start_dir).parent.exists() else ""
 
-            if kind == "folder":
+            if kind in {"folder", "homography_folder"}:
                 result = self._window.create_file_dialog(dlg_folder, directory=start_dir)
             elif kind in {"save_board", "save_homography", "save_warped", "save_notebook"}:
                 file_types = {
@@ -276,7 +291,9 @@ class CarryGraphyApi:
                 return {"ok": True, "cancelled": True, "path": ""}
             selected = str(result[0] if isinstance(result, (list, tuple)) else result)
             if selected:
-                self._directories[kind] = str(Path(selected) if kind == "folder" else Path(selected).parent)
+                self._directories[kind] = str(
+                    Path(selected) if kind in {"folder", "homography_folder"} else Path(selected).parent
+                )
             return {"ok": True, "cancelled": False, "path": selected}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -488,6 +505,24 @@ class CarryGraphyApi:
     # Step 2: Calibration
     # ------------------------------------------------------------------
 
+    def check_calibration_output_conflict(self, output_dir_str: str) -> dict[str, Any]:
+        raw = str(output_dir_str or "").strip()
+        if not raw:
+            return {"ok": True, "has_conflict": False, "existing_files": [], "next_suffix": "_2", "next_files": []}
+        out_dir = Path(raw).expanduser()
+        if not out_dir.is_absolute():
+            out_dir = APP_DIR / out_dir
+        return {"ok": True, **resolve_calibration_output_plan(out_dir)}
+
+    def check_homography_output_conflict(self, output_dir_str: str) -> dict[str, Any]:
+        raw = _normalize_homography_output_dir(str(output_dir_str or ""))
+        if not raw:
+            return {"ok": True, "has_conflict": False, "existing_files": [], "next_suffix": "_2", "next_files": []}
+        out_dir = Path(raw).expanduser()
+        if not out_dir.is_absolute():
+            out_dir = APP_DIR / out_dir
+        return {"ok": True, **resolve_homography_output_plan(out_dir)}
+
     def start_calibration(self, values: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             local_busy = self._calibration_process is not None and self._calibration_process.poll() is None
@@ -507,10 +542,19 @@ class CarryGraphyApi:
         if not output_raw:
             return {"ok": False, "error": "結果の保存フォルダを指定してください。"}
 
+        output_dir = Path(output_raw).expanduser()
+        if not output_dir.is_absolute():
+            output_dir = APP_DIR / output_dir
+        conflict_mode = str(values.get("conflict_mode", "overwrite")).strip().lower()
+        suffix = resolve_calibration_output_plan(output_dir)["next_suffix"] if conflict_mode == "rename" else ""
+        npz_filename = f"calibration{suffix}.npz"
+        summary_filename = f"calibration_summary{suffix}.txt"
+
         try:
             config = build_worker_config({
                 "video": str(video_path),
-                "output": output_raw,
+                "output": str(output_dir),
+                "output_filename": npz_filename,
                 "squares_x": int(str(values.get("squares_x", "7"))),
                 "squares_y": int(str(values.get("squares_y", "5"))),
                 "square_length": float(str(values.get("square_length", "30"))),
@@ -526,7 +570,6 @@ class CarryGraphyApi:
         except ValueError as exc:
             return {"ok": False, "error": f"設定値の形式が正しくありません: {exc}"}
 
-        output_dir = Path(output_raw)
         exec_mode = str(values.get("exec_mode", "local")).strip()
 
         if exec_mode in {"colab_ssh", "colab_notebook"}:
@@ -549,19 +592,20 @@ class CarryGraphyApi:
                         video_path,
                         config,
                         output_dir,
+                        output_filename=npz_filename,
                         cancel_event=self._colab_cancel_event,
                         progress_cb=lambda prog: self._emit_event("pywebview:calibration", {"type": "progress", "progress": prog}),
                         log_cb=lambda line: self._emit_event("pywebview:calibration", {"type": "log", "line": line}),
                     )
-                    data = read_calibration_result(output_dir)
-                    summary_path = write_calibration_summary(output_dir, data)
+                    data = read_calibration_result(output_dir, filename=npz_filename)
+                    summary_path = write_calibration_summary(output_dir, data, filename=summary_filename)
                     self._calibration_data = data
-                    suggested_hom = str(_derive_homography_output_path(output_dir, is_file=False))
+                    suggested_hom = str(_derive_homography_output_dir(output_dir, is_file=False))
                     self._emit_event(
                         "pywebview:calibration",
                         {
                             "type": "done",
-                            "calibration": _serialize_calibration_data(data, str(output_dir / "calibration.npz")),
+                            "calibration": _serialize_calibration_data(data, str(output_dir / npz_filename)),
                             "summary_path": str(summary_path),
                             "suggested_homography_output": suggested_hom,
                         },
@@ -627,15 +671,15 @@ class CarryGraphyApi:
                     )
                     return
 
-                data = read_calibration_result(output_dir)
-                summary_path = write_calibration_summary(output_dir, data)
+                data = read_calibration_result(output_dir, filename=npz_filename)
+                summary_path = write_calibration_summary(output_dir, data, filename=summary_filename)
                 self._calibration_data = data
-                suggested_hom = str(_derive_homography_output_path(output_dir, is_file=False))
+                suggested_hom = str(_derive_homography_output_dir(output_dir, is_file=False))
                 self._emit_event(
                     "pywebview:calibration",
                     {
                         "type": "done",
-                        "calibration": _serialize_calibration_data(data, str(output_dir / "calibration.npz")),
+                        "calibration": _serialize_calibration_data(data, str(output_dir / npz_filename)),
                         "summary_path": str(summary_path),
                         "suggested_homography_output": suggested_hom,
                     },
@@ -681,7 +725,7 @@ class CarryGraphyApi:
         try:
             data = load_calibration_file(path)
             self._calibration_data = data
-            suggested_hom = str(_derive_homography_output_path(path, is_file=True))
+            suggested_hom = str(_derive_homography_output_dir(path, is_file=True))
             return {
                 "ok": True,
                 "calibration": _serialize_calibration_data(data, str(path)),
@@ -777,7 +821,7 @@ class CarryGraphyApi:
             matrix, has_meta = load_homography_file(path)
             self._output_path = path
             self._warped_image = None
-            txt_path = path.with_suffix(".txt")
+            txt_path = homography_summary_txt_path(path)
             bundle_path = homography_bundle_path(path)
             return {
                 "ok": True,
@@ -800,7 +844,8 @@ class CarryGraphyApi:
         points: list[list[float]],
         width_text: str,
         height_text: str,
-        output_path_str: str,
+        output_dir_str: str,
+        conflict_mode: str = "overwrite",
     ) -> dict[str, Any]:
         if (
             self._undistorted_image is None
@@ -811,12 +856,15 @@ class CarryGraphyApi:
         ):
             return {"ok": False, "error": "基準画像が準備されていません。Step 3 へ戻ってください。"}
 
-        out_raw = output_path_str.strip()
+        out_raw = _normalize_homography_output_dir(str(output_dir_str or ""))
         if not out_raw:
-            return {"ok": False, "error": "ホモグラフィ行列の出力先（.npy）を指定してください。"}
-        output_path = Path(out_raw)
-        if output_path.suffix.lower() != ".npy":
-            output_path = output_path.with_suffix(".npy")
+            return {"ok": False, "error": "ホモグラフィ行列の出力フォルダを指定してください。"}
+        output_dir = Path(out_raw).expanduser()
+        if not output_dir.is_absolute():
+            output_dir = APP_DIR / output_dir
+        mode = str(conflict_mode or "overwrite").strip().lower()
+        suffix = resolve_homography_output_plan(output_dir)["next_suffix"] if mode == "rename" else ""
+        output_path, _, _ = homography_output_paths(output_dir, suffix)
 
         try:
             width_m, height_m = parse_plane_size(str(width_text), str(height_text))

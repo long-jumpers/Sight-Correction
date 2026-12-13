@@ -153,6 +153,17 @@ export interface InitialStateResponse {
   directories: Record<string, string>;
 }
 
+export interface OutputConflictCheckResponse {
+  ok: boolean;
+  error?: string;
+  output_dir?: string;
+  has_conflict: boolean;
+  existing_files: string[];
+  default_files?: string[];
+  next_suffix: string;
+  next_files: string[];
+}
+
 export interface CalibrationEvent {
   type: "progress" | "log" | "done" | "cancelled" | "error";
   progress?: {
@@ -210,6 +221,12 @@ type PyWebViewApi = {
     duration_sec?: number;
     preview_url?: string;
   }>;
+  check_calibration_output_conflict: (
+    output_dir_str: string
+  ) => Promise<OutputConflictCheckResponse>;
+  check_homography_output_conflict: (
+    output_dir_str: string
+  ) => Promise<OutputConflictCheckResponse>;
   start_calibration: (values: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   cancel_calibration: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
   colab_get_status: () => Promise<{ ok: boolean; error?: string } & Partial<ColabStatus>>;
@@ -250,7 +267,8 @@ type PyWebViewApi = {
     points: [number, number][],
     width_text: string,
     height_text: string,
-    output_path_str: string
+    output_dir_str: string,
+    conflict_mode?: "overwrite" | "rename"
   ) => Promise<{ ok: boolean; error?: string } & Partial<HomographyCompletion>>;
   save_warped_image: (
     target_path_str?: string

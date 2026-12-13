@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +16,57 @@ HOMOGRAPHY_FILE_EXTENSIONS = (".npy", ".npz")
 HOMOGRAPHY_BUNDLE_FILENAME = "homography_bundle.npz"
 
 
+def homography_output_paths(output_dir: Path, suffix: str = "") -> tuple[Path, Path, Path]:
+    """Return ``(npy_path, txt_path, bundle_npz_path)`` for a homography output folder."""
+    return (
+        output_dir / f"homography_matrix{suffix}.npy",
+        output_dir / f"homography_matrix{suffix}.txt",
+        output_dir / f"homography_bundle{suffix}.npz",
+    )
+
+
+def resolve_homography_output_plan(output_dir: Path) -> dict[str, Any]:
+    """Check default homography output files and propose the next free numbered suffix."""
+    default_npy, default_txt, default_npz = homography_output_paths(output_dir, "")
+    existing = [p.name for p in (default_npy, default_txt, default_npz) if p.exists()]
+    idx = 2
+    while True:
+        suffix = f"_{idx}"
+        cand_npy, cand_txt, cand_npz = homography_output_paths(output_dir, suffix)
+        if not cand_npy.exists() and not cand_txt.exists() and not cand_npz.exists():
+            break
+        idx += 1
+    return {
+        "output_dir": str(output_dir),
+        "has_conflict": bool(existing),
+        "existing_files": existing,
+        "default_files": [default_npy.name, default_txt.name, default_npz.name],
+        "next_suffix": f"_{idx}",
+        "next_files": [cand_npy.name, cand_txt.name, cand_npz.name],
+    }
+
+
 def homography_bundle_path(output_path: Path) -> Path:
-    """Return the sibling unified NPZ bundle path for a homography output."""
+    """Return the sibling unified NPZ bundle path matching any numbered suffix."""
+    stem = output_path.stem
+    match = re.fullmatch(r"homography_matrix(_\d+)", stem)
+    if match:
+        return output_path.parent / f"homography_bundle{match.group(1)}.npz"
+    if re.fullmatch(r"homography_bundle(_\d+)?", stem) and output_path.suffix.lower() == ".npz":
+        return output_path
     return output_path.parent / HOMOGRAPHY_BUNDLE_FILENAME
+
+
+def homography_summary_txt_path(output_path: Path) -> Path:
+    """Return the sibling summary TXT path matching any numbered suffix."""
+    stem = output_path.stem
+    match = re.fullmatch(r"homography_bundle(_\d+)?", stem)
+    if match:
+        suffix = match.group(1) or ""
+        candidate = output_path.parent / f"homography_matrix{suffix}.txt"
+        if candidate.is_file():
+            return candidate
+    return output_path.with_suffix(".txt")
 
 
 def read_image_color(path: Path) -> np.ndarray | None:

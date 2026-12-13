@@ -512,16 +512,18 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
         "fallback_used": fallback_used,
     }
     output = Path(str(config["output"]))
+    output_filename = Path(str(config.get("output_filename") or "calibration.npz")).name or "calibration.npz"
     _emit_calibration_progress(progress_callback, "save", 99.0, "キャリブレーション結果をファイルに保存しています")
     output.mkdir(parents=True, exist_ok=True)
     np.savez(
-        output / "calibration.npz",
+        output / output_filename,
         camera_matrix=np.asarray(camera_matrix, dtype=np.float64),
         distortion_coefficients=np.asarray(distortion, dtype=np.float64).reshape(1, -1),
         image_size=np.asarray(image_size, dtype=np.int32),
         rmse=np.asarray(float(rms), dtype=np.float64),
     )
-    (output / "calibration.json").unlink(missing_ok=True)
+    if output_filename == "calibration.npz":
+        (output / "calibration.json").unlink(missing_ok=True)
     _emit_calibration_progress(progress_callback, "complete", 100, "キャリブレーション処理が完了しました", phase=100)
     if not monotonic:
         raise RuntimeError("Fallback calibration still failed the radial monotonicity check")
@@ -531,6 +533,7 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
         "max_coverage": max_coverage,
         "folding_check": folding_check,
         "output": str(output.resolve()),
+        "output_filename": output_filename,
     }
 
 
@@ -598,9 +601,11 @@ def build_worker_config(values: dict[str, str]) -> dict[str, object]:
     output = Path(values.get("output", "").strip() or str(DEFAULT_RESULTS_DIR / "calibration")).expanduser()
     if not output.is_absolute():
         output = APP_DIR / output
+    output_filename = Path(str(values.get("output_filename") or "calibration.npz")).name or "calibration.npz"
     return {
         "video": str(video.resolve()),
         "output": str(output.resolve()),
+        "output_filename": output_filename,
         "squares_x": integer_values["squares_x"],
         "squares_y": integer_values["squares_y"],
         "square_length": square_length,

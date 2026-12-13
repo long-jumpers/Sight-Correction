@@ -168,6 +168,7 @@ class ColabClient:
         config: dict[str, object],
         output_dir: Path,
         *,
+        output_filename: str = "calibration.npz",
         cancel_event: threading.Event | None = None,
         progress_cb: Callable[[dict[str, object]], None] | None = None,
         log_cb: Callable[[str], None] | None = None,
@@ -229,7 +230,8 @@ class ColabClient:
 
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        npz_path = out_dir / "calibration.npz"
+        npz_name = Path(output_filename or "calibration.npz").name or "calibration.npz"
+        npz_path = out_dir / npz_name
         res_resp = self._session.get(self._url(f"/jobs/{job_id}/result"), headers=self._headers(), timeout=60.0)
         self._raise_for_status(res_resp)
         npz_path.write_bytes(res_resp.content)

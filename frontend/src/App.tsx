@@ -12,6 +12,7 @@ import {
 import { BoardModal } from "./components/BoardModal";
 import { ColabSettingsModal } from "./components/ColabSettingsModal";
 import { isValidNumericString } from "./components/NumericParamInput";
+import { ConflictModalInfo, OverwriteConflictModal } from "./components/OverwriteConflictModal";
 import { PhaseDef, PhaseHeader } from "./components/PhaseHeader";
 import { ToastContainer, ToastItem } from "./components/Toast";
 import { CalibrationPage, LogEntry } from "./pages/CalibrationPage";
@@ -110,6 +111,7 @@ export const App: React.FC = () => {
 
   const [boardModalOpen, setBoardModalOpen] = useState(false);
   const [colabModalOpen, setColabModalOpen] = useState(false);
+  const [calConflict, setCalConflict] = useState<ConflictModalInfo | null>(null);
 
   // Calibration runner state (persists across phase switches)
   const [calBusy, setCalBusy] = useState(false);
@@ -129,8 +131,6 @@ export const App: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(1);
   const saveTimerRef = useRef<number | null>(null);
-  const defaultHomographyOutputRef = useRef<string>("");
-  const homographyOutputCustomizedRef = useRef<boolean>(false);
 
   const appendLog = useCallback((text: string, tone: LogEntry["tone"] = "normal") => {
     const id = logIdRef.current++;
@@ -173,12 +173,6 @@ export const App: React.FC = () => {
           DEFAULT_HOMOGRAPHY,
           HOMOGRAPHY_NUMERIC_KEYS
         );
-        const defaultHomOutput = (state.default_homography_output ?? "").trim();
-        defaultHomographyOutputRef.current = defaultHomOutput;
-        const loadedHomOutput = initialHomography.output.trim();
-        homographyOutputCustomizedRef.current = Boolean(
-          loadedHomOutput && loadedHomOutput !== defaultHomOutput
-        );
         setCalibration(initialCalibration);
         setLastValidCalibration(initialCalibration);
         setBoard(initialBoard);
@@ -204,15 +198,7 @@ export const App: React.FC = () => {
 
   const applySuggestedHomographyOutput = useCallback((suggested?: string) => {
     if (!suggested) return;
-    setHomography((prev) => {
-      const current = prev.output.trim();
-      const isDefaultOrEmpty =
-        !current || current === defaultHomographyOutputRef.current;
-      if (homographyOutputCustomizedRef.current || !isDefaultOrEmpty) {
-        return prev;
-      }
-      return { ...prev, output: suggested };
-    });
+    setHomography((prev) => ({ ...prev, output: suggested }));
   }, []);
 
   useEffect(() => {
@@ -297,9 +283,6 @@ export const App: React.FC = () => {
   }, []);
 
   const handleChangeHomography = useCallback((patch: Partial<HomographyForm>) => {
-    if (patch.output !== undefined) {
-      homographyOutputCustomizedRef.current = Boolean(patch.output.trim());
-    }
     setHomography((prev) => ({ ...prev, ...patch }));
     const validPatch: Partial<HomographyForm> = {};
     let hasValid = false;
@@ -361,7 +344,8 @@ export const App: React.FC = () => {
     loupeEnabled,
   ]);
 
-  const handleStartCalibration = async () => {
+  const runStartCalibration = async (conflictMode: "overwrite" | "rename") => {
+    setCalConflict(null);
     setProgressPct(0);
     setProgressDetail(
       colab.mode === "local" ? "ワーカーを起動しています..." : "Colab へ接続・送信しています..."
@@ -371,6 +355,7 @@ export const App: React.FC = () => {
     const api = await waitForApi();
     const res = await api.start_calibration({
       ...calibration,
+      conflict_mode: conflictMode,
       exec_mode: colab.mode,
       colab_runtime: colab.runtime,
       colab_high_mem: colab.high_mem,
@@ -384,6 +369,23 @@ export const App: React.FC = () => {
       appendLog(`開始エラー: ${err}`, "error");
       notify(err, "warning");
     }
+  };
+
+  const handleStartCalibration = async () => {
+    if (calibration.video.trim() && calibration.output.trim()) {
+      const api = await waitForApi();
+      const check = await api.check_calibration_output_conflict(calibration.output);
+      if (check.ok && check.has_conflict) {
+        setCalConflict({
+          title: "キャリブレーション出力先に既存ファイルがあります",
+          outputDir: check.output_dir || calibration.output,
+          existingFiles: check.existing_files,
+          nextFiles: check.next_files,
+        });
+        return;
+      }
+    }
+    await runStartCalibration("overwrite");
   };
 
   const handleCancelCalibration = async () => {
@@ -532,6 +534,15 @@ export const App: React.FC = () => {
         onChangeColab={(patch) => setColab((prev) => ({ ...prev, ...patch }))}
         onNotify={notify}
         onClose={() => setColabModalOpen(false)}
+      />
+
+      <OverwriteConflictModal
+        open={calConflict !== null}
+        info={calConflict}
+        busy={calBusy}
+        onOverwrite={() => void runStartCalibration("overwrite")}
+        onRename={() => void runStartCalibration("rename")}
+        onCancel={() => setCalConflict(null)}
       />
 
       <ToastContainer
