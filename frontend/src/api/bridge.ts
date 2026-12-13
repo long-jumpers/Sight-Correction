@@ -53,6 +53,59 @@ export interface ColabStatus {
   };
 }
 
+export type DiagnosticStatus = "good" | "warn" | "danger" | "neutral";
+
+export interface CalibrationDiagnostics {
+  hfov_deg: number;
+  rmse: {
+    px: number | null;
+    width_ratio_pct: number | null;
+    status: DiagnosticStatus;
+    label: string;
+  };
+  focal_aspect: {
+    ratio: number;
+    diff_pct: number;
+    status: DiagnosticStatus;
+    label: string;
+  };
+  principal_point: {
+    dx_px: number;
+    dy_px: number;
+    dx_pct: number;
+    dy_pct: number;
+    max_abs_pct: number;
+    status: DiagnosticStatus;
+    label: string;
+  };
+  radial_monotonicity: {
+    is_monotonic: boolean;
+    min_derivative: number;
+    max_radius: number;
+    status: DiagnosticStatus;
+    label: string;
+  };
+  tangential_shift: {
+    max_shift_px: number;
+    width_ratio_pct: number;
+    status: DiagnosticStatus;
+    label: string;
+  };
+  tangential_coeffs: {
+    p1: number;
+    p2: number;
+    p1_status: DiagnosticStatus;
+    p2_status: DiagnosticStatus;
+  };
+  distortion_named: {
+    k1: number;
+    k2: number;
+    p1: number;
+    p2: number;
+    k3: number;
+  };
+}
+
 export interface CalibrationResult {
   width: number;
   height: number;
@@ -66,6 +119,7 @@ export interface CalibrationResult {
   cx: number;
   cy: number;
   source_path: string;
+  diagnostics: CalibrationDiagnostics;
 }
 
 export interface HomographyCompletion {

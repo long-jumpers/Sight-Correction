@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 from ..paths import APP_DIR, DEFAULT_RESULTS_DIR, ENTRY_SCRIPT
+from .calibration_io import check_radial_monotonicity
 
 WORKER_FLAG = "--calibration-worker"
 ARUCO_DICTIONARIES = (
@@ -422,22 +423,8 @@ def _calibration_collect_candidates(
 def _calibration_is_monotonic(
     camera_matrix: np.ndarray, distortion: np.ndarray, image_size: tuple[int, int], samples: int = 2048
 ) -> tuple[bool, float]:
-    width, height = image_size
-    fx, fy = float(camera_matrix[0, 0]), float(camera_matrix[1, 1])
-    cx, cy = float(camera_matrix[0, 2]), float(camera_matrix[1, 2])
-    corners = np.array(
-        [[0, 0], [width - 1, 0], [0, height - 1], [width - 1, height - 1]],
-        dtype=np.float64,
-    )
-    radii = np.sqrt(((corners[:, 0] - cx) / fx) ** 2 + ((corners[:, 1] - cy) / fy) ** 2)
-    r = np.linspace(0.0, float(np.max(radii)), samples)
-    coeffs = np.zeros(5, dtype=np.float64)
-    flat = np.asarray(distortion, dtype=np.float64).ravel()
-    coeffs[:min(5, len(flat))] = flat[:5]
-    k1, k2, _, _, k3 = coeffs
-    derivative = 1.0 + 3.0 * k1 * r**2 + 5.0 * k2 * r**4 + 7.0 * k3 * r**6
-    minimum = float(np.min(derivative))
-    return minimum > 0.0, minimum
+    monotonic, minimum, _ = check_radial_monotonicity(camera_matrix, distortion, image_size, samples=samples)
+    return monotonic, minimum
 
 
 def _calibration_run_solver(

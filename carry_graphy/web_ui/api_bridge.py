@@ -20,6 +20,7 @@ from ..core.calibration import ARUCO_DICTIONARIES, build_worker_command, build_w
 from ..core.calibration_io import (
     CALIBRATION_FILE_EXTENSIONS,
     distortion_from_metadata,
+    evaluate_calibration_diagnostics,
     image_size_from_metadata,
     load_calibration_file,
     read_calibration_result,
@@ -58,20 +59,25 @@ def _derive_homography_output_path(location: Path, *, is_file: bool = False) -> 
 
 def _serialize_calibration_data(data: dict[str, Any], source_path: str = "") -> dict[str, Any]:
     rmse_val = data.get("rmse")
-    quality_code = rmse_quality(rmse_val)
-    quality_label, quality_tone = {
-        "good": ("良好", "success"),
-        "fair": ("標準", "info"),
-        "poor": ("誤差やや大", "warning"),
-    }.get(quality_code or "", ("未記録", "info"))
+    width = int(data["width"])
+    height = int(data["height"])
     cm = np.asarray(data["camera_matrix"], dtype=np.float64)
     dist = np.asarray(data["distortion"], dtype=np.float64).ravel()
+    diagnostics = evaluate_calibration_diagnostics(
+        cm,
+        dist,
+        width,
+        height,
+        float(rmse_val) if rmse_val is not None else None,
+    )
+    rmse_diag = diagnostics["rmse"]
+    tone_map = {"good": "success", "warn": "warning", "danger": "danger", "neutral": "info"}
     return {
-        "width": int(data["width"]),
-        "height": int(data["height"]),
+        "width": width,
+        "height": height,
         "rmse": float(rmse_val) if rmse_val is not None else None,
-        "rmse_quality_label": quality_label,
-        "rmse_quality_tone": quality_tone,
+        "rmse_quality_label": rmse_diag["label"],
+        "rmse_quality_tone": tone_map.get(rmse_diag["status"], "info"),
         "camera_matrix": cm.tolist(),
         "distortion": dist.tolist(),
         "fx": float(cm[0, 0]),
@@ -79,6 +85,7 @@ def _serialize_calibration_data(data: dict[str, Any], source_path: str = "") -> 
         "cx": float(cm[0, 2]),
         "cy": float(cm[1, 2]),
         "source_path": source_path or str(data.get("source_path", "")),
+        "diagnostics": diagnostics,
     }
 
 

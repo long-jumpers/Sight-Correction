@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FolderOpen, Image as ImageIcon } from "lucide-react";
 import {
   CalibrationResult,
+  DiagnosticStatus,
   HomographyCompletion,
   HomographyForm,
   subscribeFileDrops,
@@ -49,6 +50,27 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
     imageSize: [number, number];
     calibrationSize: [number, number];
   } | null>(null);
+  const planePreviewRef = useRef<HTMLDivElement | null>(null);
+  const [planeBoxSize, setPlaneBoxSize] = useState<{ w: number; h: number }>({ w: 360, h: 160 });
+
+  useEffect(() => {
+    const el = planePreviewRef.current;
+    if (!el) return;
+    const sync = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPlaneBoxSize((prev) =>
+          Math.abs(prev.w - rect.width) < 1 && Math.abs(prev.h - rect.height) < 1
+            ? prev
+            : { w: rect.width, h: rect.height }
+        );
+      }
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const raw = homography.image.trim();
@@ -167,136 +189,446 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
     });
   };
 
-  const badgeStyles = {
-    success: "bg-emerald-500/15 text-emerald-800 border-emerald-500/30",
-    info: "bg-blue-500/15 text-blue-800 border-blue-500/30",
-    warning: "bg-amber-500/15 text-amber-800 border-amber-500/30",
-    danger: "bg-rose-500/15 text-rose-800 border-rose-500/30",
+  const diagBadgeStyles: Record<DiagnosticStatus, string> = {
+    good: "bg-emerald-500/15 text-emerald-800 border-emerald-500/30",
+    warn: "bg-amber-500/15 text-amber-800 border-amber-500/35",
+    danger: "bg-rose-500/15 text-rose-800 border-rose-500/35",
+    neutral: "bg-slate-500/10 text-slate-600 border-slate-400/30",
   };
+
+  const diagCardStyles: Record<DiagnosticStatus, string> = {
+    good: "glass-subtle",
+    warn: "bg-amber-50/70 border border-amber-400/45",
+    danger: "bg-rose-50/75 border border-rose-400/50",
+    neutral: "glass-subtle",
+  };
+
+  const coeffChipStyles: Record<DiagnosticStatus, string> = {
+    good: "bg-emerald-500/10 border border-emerald-500/30 text-emerald-900",
+    warn: "bg-amber-500/15 border border-amber-500/40 text-amber-900",
+    danger: "bg-rose-500/15 border border-rose-500/40 text-rose-900",
+    neutral: "glass-subtle text-slate-900",
+  };
+
+  const fmtSigned = (value: number, digits: number) =>
+    `${value >= 0 ? "+" : ""}${value.toFixed(digits)}`;
+
+  const diag = calibration?.diagnostics;
+
+  const rawW = Number(homography.width.trim());
+  const rawH = Number(homography.height.trim());
+  const hasValidPlaneSize =
+    homography.width.trim() !== "" &&
+    homography.height.trim() !== "" &&
+    Number.isFinite(rawW) &&
+    Number.isFinite(rawH) &&
+    rawW > 0 &&
+    rawH > 0;
+  const planeWidthText = hasValidPlaneSize ? `${homography.width.trim()} m` : "— m";
+  const planeHeightText = hasValidPlaneSize ? `${homography.height.trim()} m` : "— m";
+  const svgW = Math.max(180, Math.round(planeBoxSize.w));
+  const svgH = Math.max(100, Math.round(planeBoxSize.h));
+  const padX = Math.min(svgW * 0.32, Math.max(70, planeHeightText.length * 8 + 22));
+  const padY = 28;
+  const maxBoxW = Math.max(40, svgW - padX * 2);
+  const maxBoxH = Math.max(32, svgH - padY * 2);
+  const rawPlaneRatio = hasValidPlaneSize ? rawW / rawH : 16 / 9;
+  const clampedPlaneRatio = Math.max(0.2, Math.min(6.0, rawPlaneRatio));
+  const isPlaneRatioClamped = hasValidPlaneSize && Math.abs(rawPlaneRatio - clampedPlaneRatio) > 1e-6;
+  let rectW = maxBoxW;
+  let rectH = maxBoxH;
+  if (clampedPlaneRatio >= maxBoxW / maxBoxH) {
+    rectW = maxBoxW;
+    rectH = maxBoxW / clampedPlaneRatio;
+  } else {
+    rectH = maxBoxH;
+    rectW = maxBoxH * clampedPlaneRatio;
+  }
+  const rectCenterX = svgW / 2;
+  const rectCenterY = svgH / 2;
+  const rectX = rectCenterX - rectW / 2;
+  const rectY = rectCenterY - rectH / 2;
 
   return (
     <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[1fr_2fr] gap-4">
-      {/* Left Column (1): Reference Image Drop + Thumbnail Preview */}
-      <div className="glass-panel rounded-2xl p-4 flex flex-col gap-3 min-h-0">
-        <div className="flex items-center justify-between">
-          <h2 className="text-[14px] font-bold text-slate-900">基準画像</h2>
-          {preview && (
-            <span className="text-[11px] font-mono text-slate-600 tabular-nums">
-              {preview.w} × {preview.h} px
-            </span>
-          )}
+      {/* Left Column (1): Reference Image (top) + Plane Size (bottom), matching CalibrationPage */}
+      <div className="min-h-0 flex flex-col gap-4">
+        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[14px] font-bold text-slate-900">基準画像</h2>
+            {preview && (
+              <span className="text-[11px] font-mono text-slate-600 tabular-nums">
+                {preview.w} × {preview.h} px
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handlePickImage()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragImage(true);
+            }}
+            onDragLeave={() => setDragImage(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragImage(false);
+              const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
+              if (f?.path) {
+                setMismatch(null);
+                onChangeHomography({ image: f.path });
+              }
+            }}
+            className={[
+              "btn-dropzone group flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden transition-all duration-150 cursor-pointer",
+              dragImage
+                ? "border-blue-500 bg-blue-500/10"
+                : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
+            ].join(" ")}
+          >
+            {preview ? (
+              <img
+                src={preview.url}
+                alt="基準画像プレビュー"
+                className="max-h-full max-w-full object-contain rounded-lg shadow-sm"
+              />
+            ) : (
+              <div className="text-center space-y-1.5">
+                <div className="w-11 h-11 rounded-2xl bg-blue-500/15 group-hover:bg-blue-600/20 group-hover:scale-105 transition-transform duration-150 text-blue-600 flex items-center justify-center mx-auto">
+                  <ImageIcon className="w-5 h-5" />
+                </div>
+                <div className="text-[14px] font-semibold text-slate-800">
+                  基準画像を読み込む
+                </div>
+                <div className="text-[12px] text-slate-600">
+                  ここにドラッグ＆ドロップするか、クリックして選択
+                </div>
+                <div className="text-[11px] text-slate-400">PNG / JPG / BMP / TIFF</div>
+              </div>
+            )}
+          </button>
+
+          <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
+            <ScrollablePathInput
+              value={homography.image}
+              onChange={(e) => {
+                setMismatch(null);
+                onChangeHomography({ image: e.target.value });
+              }}
+              placeholder="基準画像のパス"
+              className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none"
+            />
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void handlePickImage()}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragImage(true);
-          }}
-          onDragLeave={() => setDragImage(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragImage(false);
-            const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
-            if (f?.path) {
-              setMismatch(null);
-              onChangeHomography({ image: f.path });
-            }
-          }}
-          className={[
-            "btn-dropzone group flex-1 min-h-[220px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-3 overflow-hidden transition-all duration-150 cursor-pointer",
-            dragImage
-              ? "border-blue-500 bg-blue-500/10"
-              : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
-          ].join(" ")}
-        >
-          {preview ? (
-            <img
-              src={preview.url}
-              alt="基準画像プレビュー"
-              className="max-h-full max-w-full object-contain rounded-lg shadow-sm"
-            />
-          ) : (
-            <div className="text-center space-y-2">
-              <div className="w-11 h-11 rounded-2xl bg-blue-500/15 group-hover:bg-blue-600/20 group-hover:scale-105 transition-transform duration-150 text-blue-600 flex items-center justify-center mx-auto">
-                <ImageIcon className="w-5 h-5" />
-              </div>
-              <div className="text-[14px] font-semibold text-slate-800">
-                基準画像を読み込む
-              </div>
-              <div className="text-[12px] text-slate-600">
-                ここにドラッグ＆ドロップするか、クリックして選択
-              </div>
-              <div className="text-[11px] text-slate-400">PNG / JPG / BMP / TIFF</div>
-            </div>
-          )}
-        </button>
+        {/* Bottom Left: Plane Real-World Dimensions */}
+        <div className="glass-panel rounded-2xl p-4 h-[44%] min-h-[190px] flex flex-col gap-3">
+          <h2 className="text-[14px] font-bold text-slate-900 shrink-0">実寸設定</h2>
 
-        <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
-          <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
-          <ScrollablePathInput
-            value={homography.image}
-            onChange={(e) => {
-              setMismatch(null);
-              onChangeHomography({ image: e.target.value });
-            }}
-            placeholder="基準画像のパス"
-            className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none"
-          />
+          <div className="grid grid-cols-2 gap-3 shrink-0">
+            <label className="block text-[12px] font-medium text-slate-700">
+              平面の幅 (m)
+              <NumericParamInput
+                value={homography.width}
+                fallbackValue={fallbackHomography.width}
+                onValueChange={(nextValue) => onChangeHomography({ width: nextValue })}
+                placeholder="例: 2.0"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+            </label>
+            <label className="block text-[12px] font-medium text-slate-700">
+              平面の高さ (m)
+              <NumericParamInput
+                value={homography.height}
+                fallbackValue={fallbackHomography.height}
+                onValueChange={(nextValue) => onChangeHomography({ height: nextValue })}
+                placeholder="例: 1.5"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+            </label>
+          </div>
+
+          <div
+            ref={planePreviewRef}
+            className="flex-1 min-h-0 rounded-xl glass-subtle relative overflow-hidden"
+          >
+            <svg
+              viewBox={`0 0 ${svgW} ${svgH}`}
+              className="w-full h-full block select-none"
+              role="img"
+              aria-label={`設定平面プレビュー ${planeWidthText} × ${planeHeightText}`}
+            >
+              {/* Plane rectangle */}
+              <rect
+                x={rectX}
+                y={rectY}
+                width={rectW}
+                height={rectH}
+                rx={4}
+                fill={hasValidPlaneSize ? "rgba(37, 99, 235, 0.10)" : "rgba(148, 163, 184, 0.08)"}
+                stroke={hasValidPlaneSize ? "#2563eb" : "#94a3b8"}
+                strokeWidth={1.75}
+                strokeDasharray={hasValidPlaneSize ? undefined : "5 4"}
+              />
+
+              {/* Width dimension line (bottom) */}
+              <g stroke="#64748b" strokeWidth={1.1}>
+                <line x1={rectX} y1={rectY + rectH + 9} x2={rectX + rectW} y2={rectY + rectH + 9} />
+                <line x1={rectX} y1={rectY + rectH + 5.5} x2={rectX} y2={rectY + rectH + 12.5} />
+                <line
+                  x1={rectX + rectW}
+                  y1={rectY + rectH + 5.5}
+                  x2={rectX + rectW}
+                  y2={rectY + rectH + 12.5}
+                />
+              </g>
+              <text
+                x={rectCenterX}
+                y={rectY + rectH + 24}
+                textAnchor="middle"
+                className="fill-slate-800 font-mono text-[12px] font-semibold"
+              >
+                {planeWidthText}
+              </text>
+
+              {/* Height dimension line (left) */}
+              <g stroke="#64748b" strokeWidth={1.1}>
+                <line x1={rectX - 9} y1={rectY} x2={rectX - 9} y2={rectY + rectH} />
+                <line x1={rectX - 12.5} y1={rectY} x2={rectX - 5.5} y2={rectY} />
+                <line x1={rectX - 12.5} y1={rectY + rectH} x2={rectX - 5.5} y2={rectY + rectH} />
+              </g>
+              <text
+                x={rectX - 16}
+                y={rectCenterY + 4}
+                textAnchor="end"
+                className="fill-slate-800 font-mono text-[12px] font-semibold"
+              >
+                {planeHeightText}
+              </text>
+            </svg>
+            {isPlaneRatioClamped && (
+              <span className="absolute right-2.5 bottom-1 text-[10px] text-slate-500">
+                ※表示比を枠内に調整中
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Right Column (3): Calibration Info + Size & Output + Actions */}
+      {/* Right Column (2): Calibration Diagnostics (expanded) + Output Settings + Actions */}
       <div className="min-h-0 flex flex-col gap-3.5">
-        {calibration && (
-          <div className="glass-panel rounded-2xl p-4">
+        {calibration && diag ? (
+          <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-[13px] font-bold text-slate-900">適用中のキャリブレーション</span>
-              {calibration.rmse !== null && (
-                <span
-                  className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                    badgeStyles[calibration.rmse_quality_tone] || badgeStyles.info
-                  }`}
-                >
-                  {calibration.rmse_quality_label}（RMSE {calibration.rmse.toFixed(4)} px）
-                </span>
-              )}
+              <h2 className="text-[14px] font-bold text-slate-900 shrink-0">
+                適用中のキャリブレーション
+              </h2>
+              <div className="flex items-center gap-1.5 min-w-0 max-w-[65%] rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-mono text-slate-700">
+                <span className="shrink-0 font-sans font-semibold text-slate-500">読込元</span>
+                <ScrollablePathText text={calibration.source_path} className="flex-1 min-w-0" />
+              </div>
             </div>
 
-            <div className="mt-2.5 grid grid-cols-3 gap-3 text-[12px]">
-              <div className="rounded-xl glass-subtle px-3 py-2">
-                <div className="text-[10px] text-slate-500">解像度</div>
-                <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
-                  {calibration.width} × {calibration.height}
+            <div className="grid grid-cols-3 gap-2.5">
+              {/* 1. Resolution & HFOV */}
+              <div className="rounded-xl glass-subtle px-3 py-2.5 flex flex-col justify-between gap-1.5">
+                <div className="text-[11px] font-medium text-slate-600">
+                  解像度・理論水平画角 (HFOV)
+                </div>
+                <div className="font-mono font-bold text-[15px] text-slate-900 tabular-nums">
+                  {calibration.width} × {calibration.height} px
+                </div>
+                <div className="text-[11px] font-mono text-slate-600 tabular-nums">
+                  HFOV {diag.hfov_deg.toFixed(1)}°
                 </div>
               </div>
-              <div className="rounded-xl glass-subtle px-3 py-2">
-                <div className="text-[10px] text-slate-500">焦点距離</div>
-                <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+
+              {/* 2. Reprojection Error (RMSE) */}
+              <div
+                className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
+                  diagCardStyles[diag.rmse.status]
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-600 truncate">
+                    再投影誤差 (RMSE)
+                  </span>
+                  <span
+                    className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                      diagBadgeStyles[diag.rmse.status]
+                    }`}
+                  >
+                    {diag.rmse.label}
+                  </span>
+                </div>
+                <div className="font-mono font-bold text-[15px] text-slate-900 tabular-nums">
+                  {diag.rmse.width_ratio_pct !== null
+                    ? `${diag.rmse.width_ratio_pct.toFixed(3)}%`
+                    : "未記録"}
+                </div>
+                <div className="text-[11px] font-mono text-slate-600 tabular-nums">
+                  {diag.rmse.px !== null ? `(${diag.rmse.px.toFixed(4)} px)` : "データ未収録"}
+                </div>
+              </div>
+
+              {/* 3. Focal Length & Aspect Diff */}
+              <div
+                className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
+                  diagCardStyles[diag.focal_aspect.status]
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-600 truncate">
+                    焦点距離・縦横ズレ
+                  </span>
+                  <span
+                    className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                      diagBadgeStyles[diag.focal_aspect.status]
+                    }`}
+                  >
+                    {diag.focal_aspect.label}
+                  </span>
+                </div>
+                <div className="font-mono font-bold text-[15px] text-slate-900 tabular-nums">
+                  ズレ {fmtSigned(diag.focal_aspect.diff_pct, 2)}%
+                </div>
+                <div className="text-[11px] font-mono text-slate-600 tabular-nums">
                   fx={calibration.fx.toFixed(1)}, fy={calibration.fy.toFixed(1)}
                 </div>
               </div>
-              <div className="rounded-xl glass-subtle px-3 py-2">
-                <div className="text-[10px] text-slate-500">主点</div>
-                <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
+
+              {/* 4. Principal Point & Center Offset */}
+              <div
+                className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
+                  diagCardStyles[diag.principal_point.status]
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-600 truncate">
+                    主点・中心ズレ
+                  </span>
+                  <span
+                    className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                      diagBadgeStyles[diag.principal_point.status]
+                    }`}
+                  >
+                    {diag.principal_point.label}
+                  </span>
+                </div>
+                <div className="font-mono font-semibold text-[12px] text-slate-900 tabular-nums leading-snug">
+                  <div>
+                    横 {fmtSigned(diag.principal_point.dx_pct, 2)}% (
+                    {fmtSigned(diag.principal_point.dx_px, 1)} px)
+                  </div>
+                  <div>
+                    縦 {fmtSigned(diag.principal_point.dy_pct, 2)}% (
+                    {fmtSigned(diag.principal_point.dy_px, 1)} px)
+                  </div>
+                </div>
+                <div className="text-[11px] font-mono text-slate-600 tabular-nums">
                   cx={calibration.cx.toFixed(1)}, cy={calibration.cy.toFixed(1)}
+                </div>
+              </div>
+
+              {/* 5. Radial Distortion Monotonicity */}
+              <div
+                className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
+                  diagCardStyles[diag.radial_monotonicity.status]
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-600 truncate">
+                    放射歪みの単調性
+                  </span>
+                  <span
+                    className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                      diagBadgeStyles[diag.radial_monotonicity.status]
+                    }`}
+                  >
+                    {diag.radial_monotonicity.label}
+                  </span>
+                </div>
+                <div className="font-mono font-bold text-[15px] text-slate-900 tabular-nums">
+                  最小微分値 {diag.radial_monotonicity.min_derivative.toFixed(3)}
+                </div>
+                <div className="text-[11px] font-mono text-slate-600 tabular-nums">
+                  最大正規化半径 r={diag.radial_monotonicity.max_radius.toFixed(3)}
+                </div>
+              </div>
+
+              {/* 6. Tangential Distortion Edge Shift */}
+              <div
+                className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
+                  diagCardStyles[diag.tangential_shift.status]
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-600 truncate">
+                    接線歪み 端シフト量
+                  </span>
+                  <span
+                    className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                      diagBadgeStyles[diag.tangential_shift.status]
+                    }`}
+                  >
+                    {diag.tangential_shift.label}
+                  </span>
+                </div>
+                <div className="font-mono font-bold text-[15px] text-slate-900 tabular-nums">
+                  {diag.tangential_shift.width_ratio_pct.toFixed(3)}%
+                </div>
+                <div className="text-[11px] font-mono text-slate-600 tabular-nums">
+                  最大 {diag.tangential_shift.max_shift_px.toFixed(2)} px
                 </div>
               </div>
             </div>
 
-            <div className="mt-2.5 rounded-xl glass-subtle p-2.5 text-[11px] font-mono text-slate-700 space-y-1">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="shrink-0">読込元:</span>
-                <ScrollablePathText text={calibration.source_path} className="flex-1 min-w-0" />
+            {/* Distortion Coefficients (k1, k2, p1, p2, k3) */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-slate-600">歪み係数</div>
+              <div className="grid grid-cols-5 gap-2">
+                {(
+                  [
+                    { name: "k1", value: diag.distortion_named.k1, status: "neutral" as DiagnosticStatus },
+                    { name: "k2", value: diag.distortion_named.k2, status: "neutral" as DiagnosticStatus },
+                    {
+                      name: "p1",
+                      value: diag.distortion_named.p1,
+                      status: diag.tangential_coeffs.p1_status,
+                    },
+                    {
+                      name: "p2",
+                      value: diag.distortion_named.p2,
+                      status: diag.tangential_coeffs.p2_status,
+                    },
+                    { name: "k3", value: diag.distortion_named.k3, status: "neutral" as DiagnosticStatus },
+                  ] as const
+                ).map((coeff) => (
+                  <div
+                    key={coeff.name}
+                    className={`rounded-xl px-2.5 py-2 text-center ${coeffChipStyles[coeff.status]}`}
+                  >
+                    <div className="text-[10px] font-mono font-semibold opacity-75">
+                      {coeff.name}
+                    </div>
+                    <div className="text-[12px] font-mono font-semibold tabular-nums mt-0.5">
+                      {fmtSigned(coeff.value, 5)}
+                    </div>
+                  </div>
+                ))}
               </div>
-              <div>歪み: [{calibration.distortion.map((v) => v.toFixed(5)).join(", ")}]</div>
             </div>
+          </div>
+        ) : (
+          <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 flex items-center justify-center text-[13px] text-slate-500">
+            適用中のキャリブレーションデータがありません
           </div>
         )}
 
         {mismatch && (
-          <div className="glass-panel rounded-2xl p-4 border border-amber-400/60 bg-amber-50/70">
+          <div className="glass-panel rounded-2xl p-4 shrink-0 border border-amber-400/60 bg-amber-50/70">
             <div className="text-[13px] font-bold text-amber-900">
               基準画像とキャリブレーションの解像度が異なります
             </div>
@@ -337,31 +669,8 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
           </div>
         )}
 
-        <div className="glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto space-y-4">
-          <h2 className="text-[14px] font-bold text-slate-900">実寸・出力先設定</h2>
-
-          <div className="grid grid-cols-2 gap-4">
-            <label className="text-[12px] font-medium text-slate-700">
-              平面の幅 (m) — 左下→右下
-              <NumericParamInput
-                value={homography.width}
-                fallbackValue={fallbackHomography.width}
-                onValueChange={(nextValue) => onChangeHomography({ width: nextValue })}
-                placeholder="例: 2.0"
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-              />
-            </label>
-            <label className="text-[12px] font-medium text-slate-700">
-              平面の高さ (m) — 左下→左上
-              <NumericParamInput
-                value={homography.height}
-                fallbackValue={fallbackHomography.height}
-                onValueChange={(nextValue) => onChangeHomography({ height: nextValue })}
-                placeholder="例: 1.5"
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-              />
-            </label>
-          </div>
+        <div className="glass-panel rounded-2xl p-4 shrink-0 space-y-3">
+          <h2 className="text-[14px] font-bold text-slate-900">出力先設定</h2>
 
           <div>
             <div className="text-[12px] font-medium text-slate-700 mb-1">
@@ -384,7 +693,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-white/60">
+          <div className="pt-2.5 border-t border-white/60">
             <div className="text-[12px] font-semibold text-slate-700 mb-1.5">
               既存のホモグラフィ行列 (.npy / .npz) を読み込む
             </div>
@@ -415,7 +724,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
           </div>
         </div>
 
-        <div className="glass-panel rounded-2xl px-4 py-3 flex items-center justify-between">
+        <div className="glass-panel rounded-2xl px-4 py-3 shrink-0 flex items-center justify-between">
           <button
             type="button"
             onClick={onBack}
