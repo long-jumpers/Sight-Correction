@@ -11,9 +11,11 @@ import json
 import math
 import os
 import sys
+import threading
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,6 +31,10 @@ ARUCO_DICTIONARIES = (
     "DICT_6X6_50", "DICT_6X6_100", "DICT_7X7_50", "DICT_7X7_100",
 )
 VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".mkv", ".m4v")
+
+
+class CalibrationCancelledError(BaseException):
+    """Raised when calibration is cancelled via cancel_event (never caught by except Exception)."""
 
 
 @dataclass
@@ -112,7 +118,9 @@ def _open_video_capture(video_path: Path) -> cv2.VideoCapture:
 
 def _calibration_analyze_frame_quality(frame_or_gray: np.ndarray) -> float:
     gray = cv2.cvtColor(frame_or_gray, cv2.COLOR_BGR2GRAY) if frame_or_gray.ndim == 3 else frame_or_gray
-    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    lap = cv2.Laplacian(gray, cv2.CV_32F)
+    _, stddev = cv2.meanStdDev(lap)
+    return float(stddev[0, 0] ** 2)
 
 
 def _calibration_detect_charuco(
@@ -122,8 +130,11 @@ def _calibration_detect_charuco(
     aruco_detector: Any | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     gray = cv2.cvtColor(frame_or_gray, cv2.COLOR_BGR2GRAY) if frame_or_gray.ndim == 3 else frame_or_gray
+    height, width = gray.shape[:2]
+    charuco_corners = None
+    charuco_ids = None
+
     if aruco_detector is not None:
-        height, width = gray.shape[:2]
         max_dim = max(height, width)
         if max_dim > 1080:
             scale = 1080.0 / float(max_dim)
@@ -132,14 +143,49 @@ def _calibration_detect_charuco(
                 (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
                 interpolation=cv2.INTER_AREA,
             )
-            _, ids, _ = aruco_detector.detectMarkers(small_gray)
+            marker_corners, ids, _ = aruco_detector.detectMarkers(small_gray)
             if ids is None or len(ids) == 0:
                 return None
-    charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
-    if charuco_corners is None or charuco_ids is None or len(charuco_ids) < min_corners:
+            if len(ids) >= 3 and marker_corners:
+                all_pts = np.concatenate([np.asarray(mc, dtype=np.float32).reshape(-1, 2) for mc in marker_corners], axis=0) / scale
+                max_marker_side = max(
+                    float(
+                        max(
+                            np.linalg.norm(mc.reshape(4, 2)[1] - mc.reshape(4, 2)[0]),
+                            np.linalg.norm(mc.reshape(4, 2)[2] - mc.reshape(4, 2)[1]),
+                        )
+                    ) / scale
+                    for mc in marker_corners
+                )
+                pad = max(3.0 * max_marker_side, 0.15 * float(max(width, height)))
+                rx0 = max(0, int(math.floor(float(np.min(all_pts[:, 0])) - pad)))
+                ry0 = max(0, int(math.floor(float(np.min(all_pts[:, 1])) - pad)))
+                rx1 = min(width, int(math.ceil(float(np.max(all_pts[:, 0])) + pad)))
+                ry1 = min(height, int(math.ceil(float(np.max(all_pts[:, 1])) + pad)))
+                roi_area = max(0, rx1 - rx0) * max(0, ry1 - ry0)
+                if roi_area > 0 and roi_area < int(0.70 * width * height):
+                    roi = gray[ry0:ry1, rx0:rx1]
+                    charuco_corners, charuco_ids, _, _ = detector.detectBoard(roi)
+                    if charuco_corners is not None and len(charuco_corners) > 0:
+                        charuco_corners = np.asarray(charuco_corners, dtype=np.float32).copy()
+                        charuco_corners[..., 0] += float(rx0)
+                        charuco_corners[..., 1] += float(ry0)
+                else:
+                    charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
+            else:
+                charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
+        else:
+            charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
+    else:
+        charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
+
+    if charuco_corners is None or charuco_ids is None or len(charuco_ids) < max(4, min_corners):
+        return None
+    pts_2d = np.asarray(charuco_corners, dtype=np.float32).reshape(-1, 2)
+    if float(cv2.contourArea(cv2.convexHull(pts_2d))) <= 1.0:
         return None
     return (
-        np.asarray(charuco_corners, dtype=np.float32).reshape(-1, 1, 2),
+        pts_2d.reshape(-1, 1, 2),
         np.asarray(charuco_ids, dtype=np.int32).reshape(-1, 1),
     )
 
@@ -179,13 +225,19 @@ def _evaluate_frame(
     height, width = frame.shape[:2]
     image_size = (width, height)
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-    sharpness = _calibration_analyze_frame_quality(gray)
-    if sharpness < blur_threshold:
-        return None, image_size
     detected = _calibration_detect_charuco(gray, charuco_detector, min_corners, aruco_detector)
     if detected is None:
         return None, image_size
     corners, ids = detected
+    pts = corners.reshape(-1, 2)
+    bx0 = max(0, int(math.floor(float(np.min(pts[:, 0])))) - 16)
+    by0 = max(0, int(math.floor(float(np.min(pts[:, 1])))) - 16)
+    bx1 = min(width, int(math.ceil(float(np.max(pts[:, 0])))) + 16)
+    by1 = min(height, int(math.ceil(float(np.max(pts[:, 1])))) + 16)
+    board_roi = gray[by0:by1, bx0:bx1] if (bx1 > bx0 and by1 > by0) else gray
+    sharpness = _calibration_analyze_frame_quality(board_roi)
+    if sharpness < blur_threshold:
+        return None, image_size
     coverage, boundary_count, boundary_share = _calibration_spatial_coverage(
         corners, image_size, boundary_fraction
     )
@@ -200,58 +252,6 @@ def _evaluate_frame(
         ids,
     )
     return candidate, image_size
-
-
-def _scan_video_chunk(
-    video_path_str: str,
-    dictionary_name: str,
-    squares_x: int,
-    squares_y: int,
-    square_length: float,
-    marker_length: float,
-    start_frame: int,
-    end_frame: int,
-    stride: int,
-    blur_threshold: float,
-    min_corners: int,
-    boundary_fraction: float,
-) -> tuple[list[_CalibrationCandidate], int, tuple[int, int] | None]:
-    _enable_opencl_safe()
-    dictionary, board = _build_charuco_board(
-        dictionary_name, squares_x, squares_y, square_length, marker_length
-    )
-    charuco_detector, aruco_detector = _create_detectors(dictionary, board)
-    cap = _open_video_capture(Path(video_path_str))
-    candidates: list[_CalibrationCandidate] = []
-    image_size: tuple[int, int] | None = None
-    processed = 0
-    try:
-        if start_frame > 0:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
-        current = start_frame
-        while current < end_frame:
-            if not cap.grab():
-                break
-            processed += 1
-            if current % stride == 0:
-                ok, frame = cap.retrieve()
-                if not ok or frame is None:
-                    break
-                candidate, image_size = _evaluate_frame(
-                    frame,
-                    current,
-                    charuco_detector,
-                    aruco_detector,
-                    blur_threshold,
-                    min_corners,
-                    boundary_fraction,
-                )
-                if candidate is not None:
-                    candidates.append(candidate)
-            current += 1
-    finally:
-        cap.release()
-    return candidates, processed, image_size
 
 
 def _calibration_collect_candidates(
@@ -270,16 +270,15 @@ def _calibration_collect_candidates(
     limit: int,
     boundary_fraction: float,
     progress_callback: CalibrationProgressCallback | None,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[list[_CalibrationCandidate], tuple[int, int]]:
-    _enable_opencl_safe()
     cap = _open_video_capture(video_path)
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     scan_total = min(frame_count, limit) if frame_count > 0 and limit > 0 else (limit or frame_count)
     worker_count = min(max(1, os.cpu_count() or 1), 8)
     can_parallel = (
-        scan_total >= 120
-        and worker_count > 1
-        and frame_count > 0
+        worker_count > 1
+        and (scan_total <= 0 or scan_total >= 16)
         and dictionary_name is not None
         and squares_x is not None
         and squares_y is not None
@@ -287,78 +286,146 @@ def _calibration_collect_candidates(
         and marker_length is not None
     )
 
-    if can_parallel:
-        cap.release()
-        try:
-            num_chunks = min(worker_count * 10, max(worker_count * 2, scan_total // 40))
-            chunk_size = max(1, math.ceil(scan_total / num_chunks))
-            ranges = [
-                (start, min(scan_total, start + chunk_size))
-                for start in range(0, scan_total, chunk_size)
-            ]
-            candidates: list[_CalibrationCandidate] = []
-            image_size: tuple[int, int] | None = None
-            processed_total = 0
+    candidates: list[_CalibrationCandidate] = []
+    image_size: tuple[int, int] | None = None
+    frame_index = 0
+    reported_percent = -1
+    last_reported = time.monotonic()
+
+    def _emit_scan_progress(done_frames: int, force: bool = False) -> None:
+        nonlocal reported_percent, last_reported
+        now = time.monotonic()
+        percent = int(100 * done_frames / scan_total) if scan_total > 0 else -1
+        if force or percent != reported_percent or now - last_reported >= 0.3:
+            frame_detail = (
+                f"動画フレームを並列解析中: {done_frames:,} / {scan_total:,}"
+                if can_parallel and scan_total > 0
+                else f"動画フレームを解析中: {done_frames:,} / {scan_total:,}"
+                if scan_total > 0
+                else f"動画フレームを解析中: {done_frames:,}（総フレーム数不明）"
+            )
+            fraction = min(1.0, done_frames / scan_total) if scan_total > 0 else None
             _emit_calibration_progress(
                 progress_callback,
                 "scan",
-                0.0,
-                f"動画フレームを並列解析中: 0 / {scan_total:,}",
-                indeterminate=False,
-                phase=0.0,
+                90.0 * fraction if fraction is not None else None,
+                frame_detail,
+                indeterminate=fraction is None,
+                phase=100 * fraction if fraction is not None else None,
             )
-            with ProcessPoolExecutor(max_workers=worker_count) as executor:
-                futures = [
-                    executor.submit(
-                        _scan_video_chunk,
-                        str(video_path),
-                        dictionary_name,
-                        squares_x,
-                        squares_y,
-                        square_length,
-                        marker_length,
-                        start,
-                        end,
-                        stride,
-                        blur_threshold,
-                        min_corners,
-                        boundary_fraction,
-                    )
-                    for start, end in ranges
-                ]
-                for future in as_completed(futures):
-                    chunk_candidates, chunk_processed, chunk_image_size = future.result()
-                    candidates.extend(chunk_candidates)
-                    processed_total += chunk_processed
-                    if chunk_image_size is not None:
-                        image_size = chunk_image_size
-                    fraction = min(1.0, processed_total / scan_total) if scan_total > 0 else 0.0
-                    _emit_calibration_progress(
-                        progress_callback,
-                        "scan",
-                        90.0 * fraction,
-                        f"動画フレームを並列解析中: {processed_total:,} / {scan_total:,}",
-                        phase=100 * fraction,
-                    )
-            if image_size is not None:
-                candidates.sort(key=lambda item: item.frame_index)
-                _emit_calibration_progress(
-                    progress_callback,
-                    "scan",
-                    90.0,
-                    f"動画フレームの確認が完了しました: {processed_total:,} / {scan_total:,}",
-                    phase=100,
-                )
-                return candidates, image_size
-        except Exception:
-            pass
-        cap = _open_video_capture(video_path)
+            reported_percent = percent
+            last_reported = now
 
-    candidates = []
-    frame_index = 0
-    image_size = None
-    reported_percent = -1
-    last_reported = time.monotonic()
+    if can_parallel:
+        assert dictionary_name is not None
+        assert squares_x is not None and squares_y is not None
+        assert square_length is not None and marker_length is not None
+        tls = threading.local()
+
+        def _get_thread_detectors() -> tuple[Any, Any | None]:
+            pair = getattr(tls, "detectors", None)
+            if pair is None:
+                d_obj, b_obj = _build_charuco_board(
+                    dictionary_name, squares_x, squares_y, square_length, marker_length
+                )
+                pair = _create_detectors(d_obj, b_obj)
+                tls.detectors = pair
+            return pair
+
+        def _eval_task(frame_data: np.ndarray, idx: int) -> tuple[_CalibrationCandidate | None, tuple[int, int]]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CalibrationCancelledError("キャリブレーション解析が中断されました。")
+            c_det, a_det = _get_thread_detectors()
+            return _evaluate_frame(
+                frame_data,
+                idx,
+                c_det,
+                a_det,
+                blur_threshold,
+                min_corners,
+                boundary_fraction,
+            )
+
+        prev_threads = cv2.getNumThreads()
+        has_ocl = hasattr(cv2, "ocl")
+        prev_ocl = cv2.ocl.useOpenCL() if has_ocl else False
+        cv2.setNumThreads(1)
+        if has_ocl:
+            try:
+                cv2.ocl.setUseOpenCL(False)
+            except Exception:
+                pass
+
+        _emit_calibration_progress(
+            progress_callback,
+            "scan",
+            0.0,
+            f"動画フレームを並列解析中: 0 / {scan_total:,}" if scan_total > 0 else "動画フレームを並列解析中: 0",
+            indeterminate=scan_total <= 0,
+            phase=0.0 if scan_total > 0 else None,
+        )
+        max_in_flight = worker_count * 2
+        pending: set[Future[tuple[_CalibrationCandidate | None, tuple[int, int]]]] = set()
+        try:
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                while limit <= 0 or frame_index < limit:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise CalibrationCancelledError("キャリブレーション解析が中断されました。")
+                    if not cap.grab():
+                        break
+                    current = frame_index
+                    frame_index += 1
+                    if current % stride == 0:
+                        ok, frame = cap.retrieve()
+                        if not ok or frame is None:
+                            break
+                        while len(pending) >= max_in_flight:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise CalibrationCancelledError("キャリブレーション解析が中断されました。")
+                            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                            for fut in done:
+                                cand, f_size = fut.result()
+                                image_size = f_size
+                                if cand is not None:
+                                    candidates.append(cand)
+                        pending.add(executor.submit(_eval_task, frame, current))
+                    _emit_scan_progress(frame_index)
+
+                while pending:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise CalibrationCancelledError("キャリブレーション解析が中断されました。")
+                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        cand, f_size = fut.result()
+                        image_size = f_size
+                        if cand is not None:
+                            candidates.append(cand)
+        except CalibrationCancelledError:
+            for fut in pending:
+                fut.cancel()
+            raise
+        finally:
+            cap.release()
+            cv2.setNumThreads(prev_threads)
+            if has_ocl:
+                try:
+                    cv2.ocl.setUseOpenCL(prev_ocl)
+                except Exception:
+                    pass
+
+        candidates.sort(key=lambda item: item.frame_index)
+        if scan_total > 0:
+            _emit_calibration_progress(
+                progress_callback,
+                "scan",
+                90.0,
+                f"動画フレームの確認が完了しました: {frame_index:,} / {scan_total:,}",
+                phase=100,
+            )
+        if image_size is None:
+            raise RuntimeError("The video contains no readable frames")
+        return candidates, image_size
+
     charuco_detector = cv2.aruco.CharucoDetector(board)
     aruco_detector = (
         cv2.aruco.ArucoDetector(dictionary)
@@ -367,28 +434,13 @@ def _calibration_collect_candidates(
     )
     try:
         while limit <= 0 or frame_index < limit:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CalibrationCancelledError("キャリブレーション解析が中断されました。")
             if not cap.grab():
                 break
             current = frame_index
             frame_index += 1
-            now = time.monotonic()
-            percent = int(100 * frame_index / scan_total) if scan_total > 0 else -1
-            if percent != reported_percent or now - last_reported >= 0.5:
-                frame_detail = (
-                    f"動画フレームを解析中: {frame_index:,} / {scan_total:,}"
-                    if scan_total else f"動画フレームを解析中: {frame_index:,}（総フレーム数不明）"
-                )
-                fraction = frame_index / scan_total if scan_total > 0 else None
-                _emit_calibration_progress(
-                    progress_callback,
-                    "scan",
-                    90.0 * fraction if fraction is not None else None,
-                    frame_detail,
-                    indeterminate=fraction is None,
-                    phase=100 * fraction if fraction is not None else None,
-                )
-                reported_percent = percent
-                last_reported = now
+            _emit_scan_progress(frame_index)
             if current % stride:
                 continue
             ok, frame = cap.retrieve()
@@ -441,7 +493,74 @@ def _calibration_run_solver(
     return cv2.calibrateCamera(object_points, image_points, image_size, None, None, flags=flags)
 
 
-def run_calibration(config: dict[str, object], progress_callback: CalibrationProgressCallback) -> dict[str, object]:
+def _select_diverse_candidates(
+    candidates: list[_CalibrationCandidate],
+    image_size: tuple[int, int],
+    top_n: int,
+) -> list[_CalibrationCandidate]:
+    """Select top_n candidates balancing quality score and 3-axis pose diversity."""
+    ranked = sorted(
+        candidates,
+        key=lambda item: (item.score, item.coverage, item.sharpness),
+        reverse=True,
+    )
+    if len(ranked) <= top_n or top_n <= 1:
+        return ranked[:top_n]
+
+    width, height = max(1, image_size[0]), max(1, image_size[1])
+    features = np.zeros((len(ranked), 6), dtype=np.float64)
+    for i, cand in enumerate(ranked):
+        pts = np.asarray(cand.corners, dtype=np.float32).reshape(-1, 2)
+        gx = float(np.mean(pts[:, 0])) / float(width)
+        gy = float(np.mean(pts[:, 1])) / float(height)
+        scale = math.sqrt(max(0.0, cand.coverage))
+        rect = cv2.minAreaRect(pts)
+        rw, rh = float(rect[1][0]), float(rect[1][1])
+        angle_deg = float(rect[2])
+        if rw < rh:
+            rw, rh = rh, rw
+            angle_deg += 90.0
+        log_ar = math.tanh(math.log(max(rw, 1.0) / max(rh, 1.0)))
+        rad2 = math.radians(angle_deg) * 2.0
+        features[i] = (gx, gy, scale, log_ar, 0.5 * math.cos(rad2), 0.5 * math.sin(rad2))
+
+    scores = np.array([c.score for c in ranked], dtype=np.float64)
+    s_min, s_max = float(np.min(scores)), float(np.max(scores))
+    norm_scores = (scores - s_min) / (s_max - s_min) if s_max > s_min else np.ones_like(scores)
+    frame_indices = np.array([c.frame_index for c in ranked], dtype=np.int64)
+    min_frame_gap = max(1, int(np.max(frame_indices) - np.min(frame_indices)) // max(1, top_n * 3))
+
+    selected_idx = [0]
+    remaining = set(range(1, len(ranked)))
+    min_dists = np.linalg.norm(features - features[0], axis=1)
+    min_frame_dists = np.abs(frame_indices - frame_indices[0])
+
+    while len(selected_idx) < top_n and remaining:
+        rem_list = list(remaining)
+        rem_dists = min_dists[rem_list]
+        d_max = float(np.max(rem_dists))
+        norm_dists = rem_dists / d_max if d_max > 1e-9 else np.zeros_like(rem_dists)
+        combined = 0.65 * norm_dists + 0.35 * norm_scores[rem_list]
+        gap_ok = min_frame_dists[rem_list] >= min_frame_gap
+        if np.any(gap_ok):
+            combined = np.where(gap_ok, combined, combined * 0.35)
+        best_pos = int(np.argmax(combined))
+        best_idx = rem_list[best_pos]
+        selected_idx.append(best_idx)
+        remaining.remove(best_idx)
+        new_dists = np.linalg.norm(features - features[best_idx], axis=1)
+        min_dists = np.minimum(min_dists, new_dists)
+        min_frame_dists = np.minimum(min_frame_dists, np.abs(frame_indices - frame_indices[best_idx]))
+
+    return [ranked[i] for i in selected_idx]
+
+
+def run_calibration(
+    config: dict[str, object],
+    progress_callback: CalibrationProgressCallback,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, object]:
     dictionary_name = str(config["dictionary"])
     squares_x, squares_y = int(config["squares_x"]), int(config["squares_y"])
     square_length, marker_length = float(config["square_length"]), float(config["marker_length"])
@@ -465,17 +584,14 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
         limit=int(config["max_frames"]),
         boundary_fraction=0.15,
         progress_callback=progress_callback,
+        cancel_event=cancel_event,
     )
     _emit_calibration_progress(
         progress_callback, "select", 90.0,
         f"検出した候補 {len(candidates):,} 件から使用フレームを選択しています", phase=0,
     )
     top_n = int(config["top_n"])
-    selected = sorted(
-        candidates,
-        key=lambda item: (item.score, item.coverage, item.sharpness),
-        reverse=True,
-    )[:top_n]
+    selected = _select_diverse_candidates(candidates, image_size, top_n)
     _emit_calibration_progress(
         progress_callback, "select", 92.0,
         f"使用フレーム {len(selected):,} 件を決定しました", phase=100,
@@ -484,7 +600,15 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
         raise RuntimeError(f"Only {len(selected)} usable frames found; at least 3 are needed")
 
     max_coverage = max(item.coverage for item in selected)
-    flags = cv2.CALIB_FIX_K3 if max_coverage < float(config["low_coverage"]) else 0
+    all_selected_pts = np.concatenate(
+        [np.asarray(item.corners, dtype=np.float32).reshape(-1, 2) for item in selected],
+        axis=0,
+    )
+    union_hull_area = float(cv2.contourArea(cv2.convexHull(all_selected_pts))) if len(all_selected_pts) >= 3 else 0.0
+    union_coverage = min(1.0, max(0.0, union_hull_area / float(max(1, image_size[0] * image_size[1]))))
+    k3_mode = str(config.get("k3_mode", "auto")).strip().lower()
+    fix_k3 = (k3_mode == "fixed") or (union_coverage < float(config["low_coverage"]))
+    flags = cv2.CALIB_FIX_K3 if fix_k3 else 0
     _emit_calibration_progress(
         progress_callback, "calibration", 92.0,
         f"{len(selected):,} フレームからカメラ行列を計算しています", indeterminate=False,
@@ -506,34 +630,65 @@ def run_calibration(config: dict[str, object], progress_callback: CalibrationPro
         monotonic, min_derivative = _calibration_is_monotonic(camera_matrix, distortion, image_size)
         _emit_calibration_progress(progress_callback, "fallback", 98.5, "再計算と歪みモデルの確認が完了しました")
 
+    if not monotonic:
+        raise RuntimeError("Fallback calibration still failed the radial monotonicity check")
+
     folding_check = {
         "radial_monotonic": bool(monotonic),
         "minimum_derivative": min_derivative,
         "fallback_used": fallback_used,
     }
+    exp_metadata: dict[str, Any] = {
+        "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "video_file": Path(str(config["video"])).name,
+        "opencv_version": cv2.__version__,
+        "selected_frame_indices": [int(item.frame_index) for item in selected],
+        "selected_count": len(selected),
+        "candidate_count": len(candidates),
+        "union_coverage": float(union_coverage),
+        "max_coverage": float(max_coverage),
+        "k3_mode": k3_mode,
+        "k3_fixed": bool(flags & cv2.CALIB_FIX_K3),
+        "fallback_used": bool(fallback_used),
+        "board": {
+            "squares_x": squares_x,
+            "squares_y": squares_y,
+            "square_length": square_length,
+            "marker_length": marker_length,
+            "dictionary": dictionary_name,
+        },
+    }
     output = Path(str(config["output"]))
     output_filename = Path(str(config.get("output_filename") or "calibration.npz")).name or "calibration.npz"
     _emit_calibration_progress(progress_callback, "save", 99.0, "キャリブレーション結果をファイルに保存しています")
     output.mkdir(parents=True, exist_ok=True)
-    np.savez(
-        output / output_filename,
-        camera_matrix=np.asarray(camera_matrix, dtype=np.float64),
-        distortion_coefficients=np.asarray(distortion, dtype=np.float64).reshape(1, -1),
-        image_size=np.asarray(image_size, dtype=np.int32),
-        rmse=np.asarray(float(rms), dtype=np.float64),
-    )
+    target_path = output / output_filename
+    tmp_path = output / f".{output_filename}.{os.getpid()}.tmp.npz"
+    try:
+        np.savez(
+            tmp_path,
+            camera_matrix=np.asarray(camera_matrix, dtype=np.float64),
+            distortion_coefficients=np.asarray(distortion, dtype=np.float64).reshape(1, -1),
+            image_size=np.asarray(image_size, dtype=np.int32),
+            rmse=np.asarray(float(rms), dtype=np.float64),
+            metadata_json=np.asarray(json.dumps(exp_metadata, ensure_ascii=False), dtype=str),
+        )
+        os.replace(tmp_path, target_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
     if output_filename == "calibration.npz":
         (output / "calibration.json").unlink(missing_ok=True)
     _emit_calibration_progress(progress_callback, "complete", 100, "キャリブレーション処理が完了しました", phase=100)
-    if not monotonic:
-        raise RuntimeError("Fallback calibration still failed the radial monotonicity check")
     return {
         "rmse": float(rms),
         "selected_frames": len(selected),
         "max_coverage": max_coverage,
+        "union_coverage": union_coverage,
         "folding_check": folding_check,
         "output": str(output.resolve()),
         "output_filename": output_filename,
+        "metadata": exp_metadata,
     }
 
 
@@ -553,7 +708,7 @@ def calibration_worker_entry(config_text: str) -> int:
             print("PROGRESS " + json.dumps(progress, ensure_ascii=True), file=sys.stderr, flush=True)
 
         summary = run_calibration(config, write_progress)
-        print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+        print("SUMMARY " + json.dumps(summary, ensure_ascii=False), flush=True)
         return 0
     except Exception as exc:
         print(f"ERROR {exc}", file=sys.stderr, flush=True)
@@ -591,8 +746,8 @@ def build_worker_config(values: dict[str, str]) -> dict[str, object]:
         raise ValueError("ボードのマス数は横・縦ともに2以上にしてください。")
     if integer_values["top_n"] < 3 or integer_values["stride"] < 1:
         raise ValueError("使用フレーム数は3以上、解析間隔は1以上にしてください。")
-    if integer_values["min_corners"] < 1 or integer_values["max_frames"] < 0:
-        raise ValueError("最小コーナー数と最大解析フレーム数を確認してください。")
+    if integer_values["min_corners"] < 4 or integer_values["max_frames"] < 0:
+        raise ValueError("最小コーナー数は4以上、最大解析フレーム数は0以上にしてください。")
     if not 0 < marker_length < square_length:
         raise ValueError("マーカーの一辺は、マスの一辺より短くしてください。")
     if blur_threshold < 0 or not 0 <= low_coverage <= 1:
@@ -602,6 +757,9 @@ def build_worker_config(values: dict[str, str]) -> dict[str, object]:
     if not output.is_absolute():
         output = APP_DIR / output
     output_filename = Path(str(values.get("output_filename") or "calibration.npz")).name or "calibration.npz"
+    k3_mode = str(values.get("k3_mode", "auto")).strip().lower()
+    if k3_mode not in {"auto", "fixed"}:
+        k3_mode = "auto"
     return {
         "video": str(video.resolve()),
         "output": str(output.resolve()),
@@ -617,6 +775,7 @@ def build_worker_config(values: dict[str, str]) -> dict[str, object]:
         "min_corners": integer_values["min_corners"],
         "max_frames": integer_values["max_frames"],
         "low_coverage": low_coverage,
+        "k3_mode": k3_mode,
     }
 
 

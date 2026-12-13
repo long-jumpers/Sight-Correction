@@ -1,21 +1,37 @@
 import React, { useRef } from "react";
 
-export function isValidNumericString(raw: string): boolean {
+export interface NumericValidationOptions {
+  integerOnly?: boolean;
+  allowNegative?: boolean;
+}
+
+export function isValidNumericString(
+  raw: string,
+  options?: NumericValidationOptions
+): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  return Number.isFinite(Number(trimmed));
+  const sign = options?.allowNegative ? "-?" : "";
+  const pattern = options?.integerOnly
+    ? new RegExp(`^${sign}\\d+$`)
+    : new RegExp(`^${sign}\\d+(\\.\\d+)?$`);
+  return pattern.test(trimmed) && Number.isFinite(Number(trimmed));
 }
 
 interface NumericParamInputProps
   extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "onChange"> {
   value: string;
   fallbackValue: string;
+  integerOnly?: boolean;
+  allowEmpty?: boolean;
   onValueChange: (nextValue: string) => void;
 }
 
 export const NumericParamInput: React.FC<NumericParamInputProps> = ({
   value,
   fallbackValue,
+  integerOnly = false,
+  allowEmpty = false,
   onValueChange,
   onFocus,
   onBlur,
@@ -29,7 +45,14 @@ export const NumericParamInput: React.FC<NumericParamInputProps> = ({
     const restoreTarget = baselineRef.current ?? fallbackValue;
     baselineRef.current = null;
 
-    if (isValidNumericString(trimmed)) {
+    if (allowEmpty && trimmed === "") {
+      if (raw !== "") {
+        onValueChange("");
+      }
+      return;
+    }
+
+    if (isValidNumericString(trimmed, { integerOnly })) {
       if (trimmed !== raw) {
         onValueChange(trimmed);
       }
@@ -44,7 +67,13 @@ export const NumericParamInput: React.FC<NumericParamInputProps> = ({
       value={value}
       onFocus={(e) => {
         const current = e.currentTarget.value.trim();
-        baselineRef.current = isValidNumericString(current) ? current : fallbackValue;
+        if (allowEmpty && current === "") {
+          baselineRef.current = "";
+        } else {
+          baselineRef.current = isValidNumericString(current, { integerOnly })
+            ? current
+            : fallbackValue;
+        }
         onFocus?.(e);
       }}
       onChange={(e) => onValueChange(e.target.value)}

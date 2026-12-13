@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -32,33 +33,37 @@ class SettingsStore:
         self.path = path or default_settings_path()
         self.data: dict[str, Any] = {}
         self.last_error: str | None = None
+        self._lock = threading.Lock()
 
     def load(self) -> dict[str, Any]:
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            raw = {}
-        except (OSError, ValueError) as exc:
-            self.last_error = f"設定ファイルを読み込めませんでした: {exc}"
-            raw = {}
-        if not isinstance(raw, dict) or raw.get("version") not in (None, SETTINGS_VERSION):
-            raw = {}
-        self.data = raw
-        return self.data
+        with self._lock:
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                raw = {}
+            except (OSError, ValueError) as exc:
+                self.last_error = f"設定ファイルを読み込めませんでした: {exc}"
+                raw = {}
+            if not isinstance(raw, dict) or raw.get("version") not in (None, SETTINGS_VERSION):
+                raw = {}
+            self.data = raw
+            return self.data
 
     def save(self, data: dict[str, Any]) -> bool:
         payload = dict(data)
         payload["version"] = SETTINGS_VERSION
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temp_path = self.path.with_suffix(".tmp")
-            temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(temp_path, self.path)
-        except OSError as exc:
-            self.last_error = f"設定ファイルを保存できませんでした: {exc}"
-            return False
-        self.data = payload
-        return True
+        with self._lock:
+            temp_path = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(temp_path, self.path)
+            except OSError as exc:
+                temp_path.unlink(missing_ok=True)
+                self.last_error = f"設定ファイルを保存できませんでした: {exc}"
+                return False
+            self.data = payload
+            return True
 
 
 def get_section(data: dict[str, Any], key: str) -> dict[str, Any]:

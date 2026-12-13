@@ -8,7 +8,8 @@ export interface PhaseDef {
 interface PhaseHeaderProps {
   phases: PhaseDef[];
   currentPhase: number;
-  maxUnlockedPhase: number;
+  unlockedPhases: boolean[];
+  completedPhases: boolean[];
   onSelectPhase: (index: number) => void;
   onOpenBoardModal: () => void;
 }
@@ -16,7 +17,8 @@ interface PhaseHeaderProps {
 export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
   phases,
   currentPhase,
-  maxUnlockedPhase,
+  unlockedPhases,
+  completedPhases,
   onSelectPhase,
   onOpenBoardModal,
 }) => {
@@ -25,8 +27,8 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
       <div className="glass-panel rounded-2xl px-2.5 py-2 flex items-center gap-2 flex-1 min-w-0">
         {phases.map((phase, idx) => {
           const isActive = idx === currentPhase;
-          const isDone = idx < currentPhase;
-          const isClickable = idx <= maxUnlockedPhase;
+          const isDone = Boolean(completedPhases[idx]) && !isActive;
+          const isClickable = Boolean(unlockedPhases[idx]);
 
           return (
             <button

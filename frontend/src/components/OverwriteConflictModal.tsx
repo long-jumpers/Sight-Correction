@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { ScrollablePathText } from "./ScrollablePath";
 
@@ -26,6 +26,37 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
   onRename,
   onCancel,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open || !info) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        onCancel();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && (document.activeElement === first || !dialogRef.current.contains(document.activeElement))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (document.activeElement === last || !dialogRef.current.contains(document.activeElement))) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, info, busy, onCancel]);
+
   if (!open || !info) return null;
 
   return (
@@ -34,6 +65,9 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
       onClick={() => !busy && onCancel()}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
         className="glass-modal rounded-3xl w-full max-w-lg flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >

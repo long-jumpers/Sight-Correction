@@ -41,6 +41,7 @@ const DEFAULT_CALIBRATION: CalibrationForm = {
   min_corners: "8",
   max_frames: "0",
   low_coverage: "0.40",
+  k3_mode: "auto",
 };
 
 const DEFAULT_BOARD: BoardForm = { dpi: "300", output: "" };
@@ -65,12 +66,17 @@ const HOMOGRAPHY_NUMERIC_KEYS = ["width", "height"] as const;
 function sanitizeNumericFields<T extends object, K extends keyof T>(
   current: T,
   fallback: T,
-  keys: readonly K[]
+  keys: readonly K[],
+  allowEmpty = false
 ): T {
   const next = { ...current };
   for (const key of keys) {
     const raw = String(next[key] ?? "").trim();
-    next[key] = (isValidNumericString(raw) ? raw : fallback[key]) as T[K];
+    if (allowEmpty && raw === "") {
+      next[key] = "" as T[K];
+    } else {
+      next[key] = (isValidNumericString(raw) ? raw : fallback[key]) as T[K];
+    }
   }
   return next;
 }
@@ -91,7 +97,6 @@ export const App: React.FC = () => {
   const [ready, setReady] = useState(false);
   const [initError, setInitError] = useState("");
   const [currentPhase, setCurrentPhase] = useState(0);
-  const [maxUnlockedPhase, setMaxUnlockedPhase] = useState(0);
 
   const [calibration, setCalibration] = useState<CalibrationForm>(DEFAULT_CALIBRATION);
   const [board, setBoard] = useState<BoardForm>(DEFAULT_BOARD);
@@ -131,6 +136,19 @@ export const App: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(1);
   const saveTimerRef = useRef<number | null>(null);
+  const calStartLockRef = useRef(false);
+  const homographyImageRef = useRef(homography.image);
+  homographyImageRef.current = homography.image;
+  const homographyOutputRef = useRef(homography.output);
+  homographyOutputRef.current = homography.output;
+  const currentPhaseRef = useRef(currentPhase);
+  currentPhaseRef.current = currentPhase;
+
+  const resetDownstreamFromCalibration = useCallback(() => {
+    setPreparedImage(null);
+    setPoints([]);
+    setCompletion(null);
+  }, []);
 
   const appendLog = useCallback((text: string, tone: LogEntry["tone"] = "normal") => {
     const id = logIdRef.current++;
@@ -163,6 +181,8 @@ export const App: React.FC = () => {
           DEFAULT_CALIBRATION,
           CALIBRATION_NUMERIC_KEYS
         );
+        initialCalibration.k3_mode =
+          state.calibration.k3_mode === "fixed" ? "fixed" : "auto";
         const initialBoard = sanitizeNumericFields(
           state.board,
           DEFAULT_BOARD,
@@ -171,7 +191,8 @@ export const App: React.FC = () => {
         const initialHomography = sanitizeNumericFields(
           state.homography,
           DEFAULT_HOMOGRAPHY,
-          HOMOGRAPHY_NUMERIC_KEYS
+          HOMOGRAPHY_NUMERIC_KEYS,
+          true
         );
         setCalibration(initialCalibration);
         setLastValidCalibration(initialCalibration);
@@ -196,8 +217,20 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    const preventWindowDrop = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("dragover", preventWindowDrop);
+    window.addEventListener("drop", preventWindowDrop);
+    return () => {
+      window.removeEventListener("dragover", preventWindowDrop);
+      window.removeEventListener("drop", preventWindowDrop);
+    };
+  }, []);
+
   const applySuggestedHomographyOutput = useCallback((suggested?: string) => {
-    if (!suggested) return;
+    if (!suggested || homographyOutputRef.current.trim()) return;
     setHomography((prev) => ({ ...prev, output: suggested }));
   }, []);
 
@@ -236,9 +269,11 @@ export const App: React.FC = () => {
           "success"
         );
         setCalResult(ev.calibration);
+        resetDownstreamFromCalibration();
         applySuggestedHomographyOutput(ev.suggested_homography_output);
-        setMaxUnlockedPhase((prev) => Math.max(prev, 1));
-        setCurrentPhase(1);
+        if (currentPhaseRef.current === 0) {
+          setCurrentPhase(1);
+        }
         notify(
           ev.calibration.rmse != null
             ? `再投影誤差 RMSE = ${ev.calibration.rmse.toFixed(4)} px`
@@ -248,7 +283,7 @@ export const App: React.FC = () => {
         );
       }
     });
-  }, [appendLog, applySuggestedHomographyOutput, notify]);
+  }, [appendLog, applySuggestedHomographyOutput, notify, resetDownstreamFromCalibration]);
 
   const handleChangeCalibration = useCallback((patch: Partial<CalibrationForm>) => {
     setCalibration((prev) => ({ ...prev, ...patch }));
@@ -283,6 +318,11 @@ export const App: React.FC = () => {
   }, []);
 
   const handleChangeHomography = useCallback((patch: Partial<HomographyForm>) => {
+    if (patch.image !== undefined && patch.image !== homographyImageRef.current) {
+      setPreparedImage(null);
+      setPoints([]);
+      setCompletion(null);
+    }
     setHomography((prev) => ({ ...prev, ...patch }));
     const validPatch: Partial<HomographyForm> = {};
     let hasValid = false;
@@ -311,7 +351,8 @@ export const App: React.FC = () => {
       const safeHomography = sanitizeNumericFields(
         homography,
         lastValidHomography,
-        HOMOGRAPHY_NUMERIC_KEYS
+        HOMOGRAPHY_NUMERIC_KEYS,
+        true
       );
       waitForApi()
         .then((api) =>
@@ -352,45 +393,66 @@ export const App: React.FC = () => {
     );
     appendLog(`--- 解析開始 (${colab.mode}) ---`, "divider");
     setCalBusy(true);
-    const api = await waitForApi();
-    const res = await api.start_calibration({
-      ...calibration,
-      conflict_mode: conflictMode,
-      exec_mode: colab.mode,
-      colab_runtime: colab.runtime,
-      colab_high_mem: colab.high_mem,
-      colab_url: colab.notebook_url,
-      colab_token: colab.notebook_token,
-    });
-    if (!res.ok) {
+    try {
+      const api = await waitForApi();
+      const res = await api.start_calibration({
+        ...calibration,
+        conflict_mode: conflictMode,
+        exec_mode: colab.mode,
+        colab_runtime: colab.runtime,
+        colab_high_mem: colab.high_mem,
+        colab_url: colab.notebook_url,
+        colab_token: colab.notebook_token,
+      });
+      if (!res.ok) {
+        setCalBusy(false);
+        const err = res.error || "開始できませんでした。";
+        setProgressDetail(err);
+        appendLog(`開始エラー: ${err}`, "error");
+        notify(err, "warning");
+      }
+    } catch (err) {
       setCalBusy(false);
-      const err = res.error || "開始できませんでした。";
-      setProgressDetail(err);
-      appendLog(`開始エラー: ${err}`, "error");
-      notify(err, "warning");
+      const errText = err instanceof Error ? err.message : String(err);
+      setProgressDetail(errText);
+      appendLog(`開始エラー: ${errText}`, "error");
+      notify(errText, "danger", "開始エラー");
     }
   };
 
   const handleStartCalibration = async () => {
-    if (calibration.video.trim() && calibration.output.trim()) {
-      const api = await waitForApi();
-      const check = await api.check_calibration_output_conflict(calibration.output);
-      if (check.ok && check.has_conflict) {
-        setCalConflict({
-          title: "キャリブレーション出力先に既存ファイルがあります",
-          outputDir: check.output_dir || calibration.output,
-          existingFiles: check.existing_files,
-          nextFiles: check.next_files,
-        });
-        return;
+    if (calBusy || calStartLockRef.current) return;
+    calStartLockRef.current = true;
+    try {
+      if (calibration.video.trim() && calibration.output.trim()) {
+        const api = await waitForApi();
+        const check = await api.check_calibration_output_conflict(calibration.output);
+        if (check.ok && check.has_conflict) {
+          setCalConflict({
+            title: "キャリブレーション出力先に既存ファイルがあります",
+            outputDir: check.output_dir || calibration.output,
+            existingFiles: check.existing_files,
+            nextFiles: check.next_files,
+          });
+          return;
+        }
       }
+      await runStartCalibration("overwrite");
+    } catch (err) {
+      const errText = err instanceof Error ? err.message : String(err);
+      notify(errText, "danger", "開始エラー");
+    } finally {
+      calStartLockRef.current = false;
     }
-    await runStartCalibration("overwrite");
   };
 
   const handleCancelCalibration = async () => {
-    const api = await waitForApi();
-    await api.cancel_calibration();
+    try {
+      const api = await waitForApi();
+      await api.cancel_calibration();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), "warning");
+    }
   };
 
   if (initError) {
@@ -412,6 +474,20 @@ export const App: React.FC = () => {
     );
   }
 
+  const anyModalOpen = boardModalOpen || colabModalOpen || calConflict !== null;
+  const unlockedPhases = [
+    true,
+    calResult !== null,
+    preparedImage !== null,
+    completion !== null,
+  ];
+  const completedPhases = [
+    calResult !== null,
+    preparedImage !== null,
+    completion !== null,
+    completion !== null,
+  ];
+
   return (
     <div className="h-screen w-screen relative overflow-hidden flex flex-col">
       {/* Fixed pastel light orbs for Glassmorphism depth */}
@@ -425,7 +501,8 @@ export const App: React.FC = () => {
         <PhaseHeader
           phases={PHASES}
           currentPhase={currentPhase}
-          maxUnlockedPhase={maxUnlockedPhase}
+          unlockedPhases={unlockedPhases}
+          completedPhases={completedPhases}
           onSelectPhase={setCurrentPhase}
           onOpenBoardModal={() => setBoardModalOpen(true)}
         />
@@ -438,6 +515,7 @@ export const App: React.FC = () => {
             calibrationImport={calibrationImport}
             dictionaries={dictionaries}
             busy={calBusy}
+            dropEnabled={!anyModalOpen}
             progressPct={progressPct}
             progressDetail={progressDetail}
             logs={logs}
@@ -450,8 +528,8 @@ export const App: React.FC = () => {
             onClearLogs={() => setLogs([])}
             onCalibrationReady={(result, suggestedHom, autoAdvance) => {
               setCalResult(result);
+              resetDownstreamFromCalibration();
               applySuggestedHomographyOutput(suggestedHom);
-              setMaxUnlockedPhase((prev) => Math.max(prev, 1));
               if (autoAdvance) setCurrentPhase(1);
             }}
             onNotify={notify}
@@ -465,18 +543,18 @@ export const App: React.FC = () => {
             fallbackHomography={lastValidHomography}
             homographyImport={homographyImport}
             resolutionChoice={resolutionChoice}
+            dropEnabled={!anyModalOpen}
             onChangeHomography={handleChangeHomography}
             onChangeImport={setHomographyImport}
             onChangeResolutionChoice={setResolutionChoice}
             onPreparedImage={(info) => {
               setPreparedImage(info);
               setPoints([]);
-              setMaxUnlockedPhase((prev) => Math.max(prev, 2));
+              setCompletion(null);
               setCurrentPhase(2);
             }}
             onLoadedCompletion={(comp) => {
               setCompletion(comp);
-              setMaxUnlockedPhase(3);
               setCurrentPhase(3);
             }}
             onNotify={notify}
@@ -496,7 +574,6 @@ export const App: React.FC = () => {
             onToggleLoupe={setLoupeEnabled}
             onSaved={(comp) => {
               setCompletion(comp);
-              setMaxUnlockedPhase(3);
               setCurrentPhase(3);
             }}
             onNotify={notify}

@@ -194,12 +194,13 @@ class ColabCliLauncher:
             ]
             # Ensure session exists / start remote worker via colab ssh
             bootstrap = (
+                f"pkill -f 'uvicorn colab_server.app:create_app' || true; sleep 0.5; "
                 f"mkdir -p {REMOTE_REPO_DIR} && "
                 f"tar -xzf {REMOTE_BUNDLE_PATH} -C {REMOTE_REPO_DIR} && "
                 f"pip install -q -r {REMOTE_REPO_DIR}/colab_server/requirements-colab.txt && "
                 f"cd {REMOTE_REPO_DIR} && COLAB_API_TOKEN={token} COLAB_WORK_DIR=/content/colab_work "
                 f"nohup uvicorn colab_server.app:create_app --factory --host 127.0.0.1 --port {REMOTE_APP_PORT} "
-                f"> /tmp/carry_graphy_colab.log 2>&1 &"
+                f"</dev/null > /tmp/carry_graphy_colab.log 2>&1 &"
             )
             scp_bin = self._find_executable("scp")
             if not scp_bin:
@@ -222,7 +223,7 @@ class ColabCliLauncher:
             if boot.returncode != 0:
                 raise RuntimeError(f"Colab サーバー起動に失敗しました: {(boot.stderr or boot.stdout).strip()}")
 
-            tunnel_proc = subprocess.Popen(ssh_args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            tunnel_proc = subprocess.Popen(ssh_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with self._lock:
                 self._ssh_proc = tunnel_proc
                 self._local_port = local_port

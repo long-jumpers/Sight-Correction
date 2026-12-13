@@ -68,12 +68,10 @@ def main(*, dev_server: bool = False, debug: bool = False) -> None:
         min_size=(1120, 740),
         maximized=True,
         background_color="#FFFFFF",
-        text_select=False,
+        text_select=True,
         confirm_close=False,
     )
     api.set_window(window)
-
-    dnd_bound = [False]
 
     def _on_dom_drop(event: Any) -> None:
         try:
@@ -95,21 +93,28 @@ def main(*, dev_server: bool = False, debug: bool = False) -> None:
             pass
 
     def _on_loaded() -> None:
-        if dnd_bound[0]:
-            return
         try:
             from webview.dom import DOMEventHandler
 
             doc = window.dom.document
             if hasattr(doc.events, "drop"):
                 doc.events.drop += DOMEventHandler(_on_dom_drop, True, False)
-                dnd_bound[0] = True
         except Exception:
             pass
 
     window.events.loaded += _on_loaded
 
+    def _on_closing() -> None:
+        window.confirm_close = api.is_calibration_running()
+
+    window.events.closing += _on_closing
+
     try:
-        webview.start(debug=debug)
+        webview.start(
+            debug=debug,
+            localization={
+                "global.quitConfirmation": "キャリブレーション解析を実行中です。本当にアプリを閉じますか？",
+            },
+        )
     finally:
         api.shutdown()

@@ -58,13 +58,13 @@ ChArUco ボードを作成したい場合は、ヘッダー右端の **「ボー
 - **動画の読み込み**: 左上のエリアへ動画をドラッグ＆ドロップ（またはクリック選択）すると、先頭フレームのプレビューと解像度・FPS・フレーム数が表示されます。
 - **詳細設定**: ArUco 辞書を選ぶと実際のマーカー見本（ID=0）が表示されます。`stride`・`top_n`・`blur_threshold`・`min_corners`・`low_coverage` はスライダーまたは数値入力で調整できます。
 - **実行方式の切替（ローカル / Colab）**:
-  - **ローカル**: マルチプロセス並列スキャンと `grab()` 間引きデコードで高速に解析します。
-  - **Colab**: **「Colab設定」** から **SSH直結（CLI）** または **ノートブック（`colab/launch_colab_server.ipynb`）** を設定し、クラウド上の CPU / T4 / L4 / A100 等で解析できます。
+  - **ローカル**: 単一シーケンシャル動画デコード + スレッド並列（`ThreadPoolExecutor`）+ 粗検出 ROI クロップで高速に解析します。
+  - **Colab**: **「Colab設定」** から **SSH直結（CLI）** または **ノートブック（`colab/launch_colab_server.ipynb`）** を設定し、クラウド環境で解析できます（※OpenCV の ArUco / `calibrateCamera` は CPU で動作するため、GPU より High-RAM / 多 vCPU ランタイムの方が高速になります）。
 - **解析実行・中断・ログ**: **「解析開始」** で実行し、実行中は **「解析を中断」** ボタンで即座に停止できます。左下の **ログ** は明示的に「クリア」を押すまで保持されます。
-- **既存データの読み込み**: 右下の「既存データ」から保存済み `.npz` / `.npy` を読み込んで次へ進めます。キャリブレーション完了・読込時に、ホモグラフィ出力先は自動で同階層の `homography/homography_matrix.npy` に設定されます（後から変更可能）。
+- **既存データの読み込み**: 右下の「既存データ」から保存済み `.npz` / `.npy` を読み込んで次へ進めます。キャリブレーション完了・読込時に、ホモグラフィ出力先は自動でキャリブレーションと同じフォルダに設定されます（後から変更可能）。
 
 ### 2. ホモグラフィ設定
-- 適用中のキャリブレーション情報（解像度・再投影誤差 RMSE 評価：良好 `< 1.5 px` / 標準 `< 2.0 px` / 誤差やや大 `>= 2.0 px`・焦点距離・主点）を確認できます。
+- 適用中のキャリブレーション情報（解像度・再投影誤差 RMSE 評価：良好 `< 0.05%` / 標準 `<= 0.10%` / 注意 `> 0.10%`［画像幅比］・焦点距離・主点）を確認できます。
 - 左エリアへ基準画像をドラッグ＆ドロップ（またはクリック選択）するとサムネイルが表示されます。
 - 基準画像とキャリブレーションの解像度が異なる場合は、どちらの解像度に合わせるかインラインで選択できます。
 - 平面の実寸（幅・高さ m）と出力先 `.npy` を指定して次へ進むか、既存のホモグラフィ `.npy` / `.npz` を読み込んで完了画面へ進めます。
@@ -91,10 +91,25 @@ ChArUco ボードを作成したい場合は、ヘッダー右端の **「ボー
 - **キャリブレーション結果**
   - `calibration/calibration.npz`: `camera_matrix`, `distortion_coefficients`, `image_size`, `rmse`
   - `calibration/calibration_summary.txt`: 解像度・RMSE・カメラ行列・歪み定数の確認用テキスト
-- **ホモグラフィ結果**
-  - `homography/homography_matrix.npy`: `homography_matrix`（3×3）と `metadata_json` を内包した NumPy ファイル
-  - `homography/homography_matrix.txt`: 行列・変換条件・座標対応・カメラ情報の確認用テキスト
-  - `homography/homography_bundle.npz`: 他アプリ連携用の統合 NPZ アーカイブ（`homography_matrix`, `homography_matrix_inv`, `image_points_undistorted_px`, `plane_points_m`, `plane_size_m`, `image_size`, `camera_matrix`, `calibration_camera_matrix`, `distortion_coefficients`, `calibration_image_size`, `metadata_json`）
+- **ホモグラフィ結果**（既定ではキャリブレーションと同じ出力フォルダに保存）
+  - `homography_matrix.npy`: ホモグラフィ行列（3×3 `float64` 配列）
+  - `homography_matrix.txt`: 行列・変換条件・座標対応・カメラ情報・Python サンプルコードの確認用テキスト
+  - `homography_bundle.npz`: 他アプリ連携用の統合 NPZ アーカイブ（`homography_matrix`, `homography_matrix_inv`, `homography_matrix_normalized`, `image_points_undistorted_px`, `plane_points_m`, `plane_size_m`, `image_size`, `camera_matrix`, `undistort_camera_matrix`, `calibration_camera_matrix`, `distortion_coefficients`, `calibration_image_size`, `metadata_json`）
+
+```python
+# 外部スクリプトでの読み込み・座標変換例（OpenCV ピクセル中心原点 (0.0, 0.0) 規約）
+import cv2, numpy as np
+
+H = np.load("homography_matrix.npy", allow_pickle=False)  # (3, 3) float64
+bundle = np.load("homography_bundle.npz", allow_pickle=False)
+K = bundle["camera_matrix"]
+P = bundle["undistort_camera_matrix"]
+dist = bundle["distortion_coefficients"]
+
+pts_raw = np.array([[[u, v]]], dtype=np.float64)
+pts_undist = cv2.undistortPoints(pts_raw, K, dist, P=P)
+pts_meter = cv2.perspectiveTransform(pts_undist, H)
+```
 
 ---
 

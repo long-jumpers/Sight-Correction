@@ -25,12 +25,21 @@ if not exist "%VENV_PY%" (
 
 if "%NEED_VENV_CREATE%"=="1" (
     echo [setup] Creating virtual environment in %VENV_DIR% ...
-    where python >nul 2>nul
-    if errorlevel 1 (
+    set "BASE_PY="
+    python -c "import sys" >nul 2>nul
+    if not errorlevel 1 (
+        set "BASE_PY=python"
+    ) else (
+        py -3 -c "import sys" >nul 2>nul
+        if not errorlevel 1 (
+            set "BASE_PY=py -3"
+        )
+    )
+    if not defined BASE_PY (
         echo [error] Python was not found. Install Python 3.10+ and add it to PATH.
         goto :fail
     )
-    python -m venv "%VENV_DIR%"
+    %BASE_PY% -m venv "%VENV_DIR%"
     if errorlevel 1 goto :fail
     echo [setup] Installing dependencies ...
     "%VENV_PY%" -m pip install --upgrade pip
@@ -42,14 +51,11 @@ if "%NEED_VENV_CREATE%"=="1" (
 rem --- 2. Verify dependencies only when requirements changed or stamp is missing ---
 fc /b "requirements.txt" "%STAMP_FILE%" >nul 2>nul
 if errorlevel 1 (
-    "%VENV_PY%" -c "import cv2, numpy, webview, requests" >nul 2>nul
-    if errorlevel 1 (
-        echo [setup] Missing packages detected. Installing requirements ...
-        "%VENV_PY%" -m pip install -r requirements.txt
-        if errorlevel 1 goto :fail
-        "%VENV_PY%" -c "import cv2, numpy, webview, requests"
-        if errorlevel 1 goto :fail
-    )
+    echo [setup] Installing or updating requirements ...
+    "%VENV_PY%" -m pip install -r requirements.txt
+    if errorlevel 1 goto :fail
+    "%VENV_PY%" -c "import cv2, numpy, webview, requests"
+    if errorlevel 1 goto :fail
     copy /y "requirements.txt" "%STAMP_FILE%" >nul 2>nul
 )
 

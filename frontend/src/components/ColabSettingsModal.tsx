@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Download, Plug, Unplug, X } from "lucide-react";
 import { ColabForm, ColabStatus, waitForApi } from "../api/bridge";
 
@@ -25,6 +25,38 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
   const [sshStatus, setSshStatus] = useState<ColabStatus | null>(null);
   const [nbHealth, setNbHealth] = useState<ColabStatus["last_health"] | null>(null);
   const [busy, setBusy] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && (document.activeElement === first || !dialogRef.current.contains(document.activeElement))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (document.activeElement === last || !dialogRef.current.contains(document.activeElement))) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, busy, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -58,7 +90,9 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
         onNotify(res.error || "Colab SSH 接続に失敗しました。", "danger");
         return;
       }
-      onChangeColab({ mode: "colab_ssh" });
+      if (openRef.current) {
+        onChangeColab({ mode: "colab_ssh" });
+      }
       onNotify(`Colab (${colab.runtime}) に接続しました`, "success");
     } finally {
       setBusy(false);
@@ -88,7 +122,9 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
         return;
       }
       setNbHealth(res.health);
-      onChangeColab({ mode: "colab_notebook" });
+      if (openRef.current) {
+        onChangeColab({ mode: "colab_notebook" });
+      }
       onNotify(
         `接続成功: ${res.health.gpu || "CPU"} (${res.health.cpu_count || "-"} CPU, ${res.health.latency_ms} ms)`,
         "success"
@@ -116,6 +152,9 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
         className="glass-modal rounded-3xl w-full max-w-xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >

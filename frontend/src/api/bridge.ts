@@ -12,6 +12,7 @@ export interface CalibrationForm {
   min_corners: string;
   max_frames: string;
   low_coverage: string;
+  k3_mode: "auto" | "fixed";
 }
 
 export interface BoardForm {
@@ -255,6 +256,7 @@ type PyWebViewApi = {
     ok: boolean;
     error?: string;
     needs_resolution_choice?: boolean;
+    aspect_ratio_mismatch?: boolean;
     image_size?: [number, number];
     calibration_size?: [number, number];
     width?: number;
@@ -283,26 +285,39 @@ declare global {
   }
 }
 
+function hasReadyApi(): PyWebViewApi | null {
+  const api = window.pywebview?.api;
+  if (api && typeof api.get_initial_state === "function") {
+    return api;
+  }
+  return null;
+}
+
 export async function waitForApi(): Promise<PyWebViewApi> {
-  if (window.pywebview?.api) {
-    return window.pywebview.api;
+  const readyApi = hasReadyApi();
+  if (readyApi) {
+    return readyApi;
   }
   return new Promise<PyWebViewApi>((resolve, reject) => {
+    const onReady = () => {
+      const api = hasReadyApi();
+      if (api) {
+        window.clearTimeout(timeout);
+        window.removeEventListener("pywebviewready", onReady);
+        resolve(api);
+      }
+    };
+
     const timeout = window.setTimeout(() => {
-      if (window.pywebview?.api) {
-        resolve(window.pywebview.api);
+      window.removeEventListener("pywebviewready", onReady);
+      const api = hasReadyApi();
+      if (api) {
+        resolve(api);
       } else {
         reject(new Error("PyWebView API ブリッジに接続できませんでした。"));
       }
     }, 5000);
 
-    const onReady = () => {
-      if (window.pywebview?.api) {
-        window.clearTimeout(timeout);
-        window.removeEventListener("pywebviewready", onReady);
-        resolve(window.pywebview.api);
-      }
-    };
     window.addEventListener("pywebviewready", onReady);
   });
 }

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import struct
+import zlib
 
 import cv2
 import numpy as np
@@ -66,7 +69,7 @@ def board_pixel_size(spec: BoardSpec) -> tuple[int, int]:
         or pixel_width * pixel_height > MAX_BOARD_PIXELS
     ):
         raise BoardSizeError("指定した設定ではボード画像が大きすぎます。dpiまたはボード寸法を小さくしてください。")
-    return int(pixel_width), int(pixel_height)
+    return int(round(pixel_width)), int(round(pixel_height))
 
 
 def generate_board_image(spec: BoardSpec) -> np.ndarray:
@@ -89,6 +92,22 @@ def generate_board_image(spec: BoardSpec) -> np.ndarray:
     )
 
 
+def _inject_png_phys(png_bytes: bytes, dpi: int) -> bytes:
+    """Insert a PNG pHYs chunk right after IHDR so printers honor the target DPI."""
+    sig = b"\x89PNG\r\n\x1a\n"
+    if not png_bytes.startswith(sig) or len(png_bytes) < 33:
+        return png_bytes
+    ihdr_len = struct.unpack(">I", png_bytes[8:12])[0]
+    insert_at = 8 + 4 + 4 + ihdr_len + 4
+    if insert_at > len(png_bytes):
+        return png_bytes
+    ppm = max(1, int(round(float(dpi) / 0.0254)))
+    payload = struct.pack(">IIB", ppm, ppm, 1)
+    crc = zlib.crc32(b"pHYs" + payload) & 0xFFFFFFFF
+    phys_chunk = struct.pack(">I", len(payload)) + b"pHYs" + payload + struct.pack(">I", crc)
+    return png_bytes[:insert_at] + phys_chunk + png_bytes[insert_at:]
+
+
 def save_board_image(spec: BoardSpec, output: Path) -> np.ndarray:
     if output.suffix.lower() != ".png":
         raise BoardInputError("ボード画像の保存先は .png にしてください。")
@@ -98,5 +117,12 @@ def save_board_image(spec: BoardSpec, output: Path) -> np.ndarray:
     ok, encoded = cv2.imencode(".png", image)
     if not ok:
         raise OSError(f"画像を保存できませんでした: {output}")
-    output.write_bytes(encoded.tobytes())
+    png_bytes = _inject_png_phys(encoded.tobytes(), spec.dpi)
+    tmp_path = output.parent / f".{output.name}.{os.getpid()}.tmp"
+    try:
+        tmp_path.write_bytes(png_bytes)
+        os.replace(tmp_path, output)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return image

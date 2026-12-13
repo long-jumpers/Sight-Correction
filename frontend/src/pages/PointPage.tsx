@@ -2,7 +2,7 @@ import React, { useCallback, useRef, useState } from "react";
 import { RotateCcw, Undo2 } from "lucide-react";
 import { HomographyCompletion, HomographyForm, waitForApi } from "../api/bridge";
 import { ConflictModalInfo, OverwriteConflictModal } from "../components/OverwriteConflictModal";
-import { isQuadValid, POINT_LABELS, PointCanvas } from "../components/PointCanvas";
+import { POINT_LABELS, PointCanvas, validateQuad } from "../components/PointCanvas";
 
 interface PointPageProps {
   imageUrl: string;
@@ -35,20 +35,24 @@ export const PointPage: React.FC<PointPageProps> = ({
   const [zoomLabel, setZoomLabel] = useState("100%");
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState<ConflictModalInfo | null>(null);
-  const zoomCommandRef = useRef<((factor: number | "fit") => void) | null>(null);
+  const zoomCommandRef = useRef<((factor: number | "fit" | "1:1") => void) | null>(null);
+  const saveLockRef = useRef(false);
 
   const handleZoomLabelChange = useCallback((label: string) => {
     setZoomLabel(label);
   }, []);
 
-  const valid = isQuadValid(points);
+  const quadValidation = validateQuad(points);
+  const valid = quadValidation.valid;
   const canSave = points.length === 4 && valid && !busy;
 
   const statusMessage =
     points.length < 4
       ? `次に「${points.length + 1} / 4 : ${POINT_LABELS[points.length]}」をクリック`
       : !valid
-      ? "四角形が交差または極小です。頂点をドラッグして修正してください。"
+      ? quadValidation.reason === "clockwise"
+        ? "点の順序が逆（時計回り）です。「左下 → 右下 → 右上 → 左上」の順に反時計回りで指定してください。"
+        : "四角形が交差または極小です。頂点をドラッグして修正してください。"
       : "四隅の指定が完了しました。微調整後「行列を算出して保存」を押してください。";
 
   const runSave = async (conflictMode: "overwrite" | "rename") => {
@@ -87,21 +91,28 @@ export const PointPage: React.FC<PointPageProps> = ({
   };
 
   const handleSave = async () => {
-    if (!canSave) return;
-    if (homography.output.trim()) {
-      const api = await waitForApi();
-      const check = await api.check_homography_output_conflict(homography.output);
-      if (check.ok && check.has_conflict) {
-        setConflict({
-          title: "ホモグラフィ出力先に既存ファイルがあります",
-          outputDir: check.output_dir || homography.output,
-          existingFiles: check.existing_files,
-          nextFiles: check.next_files,
-        });
-        return;
+    if (!canSave || saveLockRef.current) return;
+    saveLockRef.current = true;
+    try {
+      if (homography.output.trim()) {
+        const api = await waitForApi();
+        const check = await api.check_homography_output_conflict(homography.output);
+        if (check.ok && check.has_conflict) {
+          setConflict({
+            title: "ホモグラフィ出力先に既存ファイルがあります",
+            outputDir: check.output_dir || homography.output,
+            existingFiles: check.existing_files,
+            nextFiles: check.next_files,
+          });
+          return;
+        }
       }
+      await runSave("overwrite");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "danger");
+    } finally {
+      saveLockRef.current = false;
     }
-    await runSave("overwrite");
   };
 
   return (
@@ -122,14 +133,14 @@ export const PointPage: React.FC<PointPageProps> = ({
 
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="text-[12px] font-mono tabular-nums text-slate-700 mr-1.5">{zoomLabel}</span>
-          {(["fit", 1, 5, 15, 30] as const).map((z) => (
+          {(["fit", "1:1", 5, 15, 30] as const).map((z) => (
             <button
               key={String(z)}
               type="button"
               onClick={() => zoomCommandRef.current?.(z)}
               className="btn-compact px-2.5 py-1 rounded-lg text-[12px] font-mono font-semibold bg-white/65 hover:bg-white text-slate-800 border border-white"
             >
-              {z === "fit" ? "フィット" : `${z}x`}
+              {z === "fit" ? "フィット" : z === "1:1" ? "1:1" : `${z}x`}
             </button>
           ))}
           <label className="ml-2 inline-flex items-center gap-1.5 text-[12px] font-medium text-slate-700 cursor-pointer select-none">
@@ -154,6 +165,7 @@ export const PointPage: React.FC<PointPageProps> = ({
             points={points}
             selectedIndex={selectedIndex}
             loupeEnabled={loupeEnabled}
+            keyboardDisabled={conflict !== null}
             onChangePoints={onChangePoints}
             onSelectIndex={setSelectedIndex}
             zoomCommandRef={zoomCommandRef}

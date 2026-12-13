@@ -17,6 +17,7 @@ interface HomographyPageProps {
   fallbackHomography: HomographyForm;
   homographyImport: string;
   resolutionChoice: string;
+  dropEnabled: boolean;
   onChangeHomography: (patch: Partial<HomographyForm>) => void;
   onChangeImport: (path: string) => void;
   onChangeResolutionChoice: (mode: string) => void;
@@ -35,6 +36,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   fallbackHomography,
   homographyImport,
   resolutionChoice,
+  dropEnabled,
   onChangeHomography,
   onChangeImport,
   onChangeResolutionChoice,
@@ -50,6 +52,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   const [mismatch, setMismatch] = useState<{
     imageSize: [number, number];
     calibrationSize: [number, number];
+    aspectRatioMismatch: boolean;
   } | null>(null);
   const planePreviewRef = useRef<HTMLDivElement | null>(null);
   const [planeBoxSize, setPlaneBoxSize] = useState<{ w: number; h: number }>({ w: 360, h: 160 });
@@ -96,6 +99,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   }, [homography.image]);
 
   useEffect(() => {
+    if (!dropEnabled) return;
     return subscribeFileDrops((paths) => {
       for (const p of paths) {
         const low = p.toLowerCase();
@@ -109,8 +113,12 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
           return;
         }
       }
+      onNotify(
+        "対応していないファイル形式です（画像または .npy/.npz をドロップしてください）。",
+        "warning"
+      );
     });
-  }, [onChangeHomography, onChangeImport]);
+  }, [dropEnabled, onChangeHomography, onChangeImport, onNotify]);
 
   const handlePickImage = async () => {
     const api = await waitForApi();
@@ -157,7 +165,11 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
         return;
       }
       if (res.needs_resolution_choice && res.image_size && res.calibration_size) {
-        setMismatch({ imageSize: res.image_size, calibrationSize: res.calibration_size });
+        setMismatch({
+          imageSize: res.image_size,
+          calibrationSize: res.calibration_size,
+          aspectRatioMismatch: Boolean(res.aspect_ratio_mismatch),
+        });
         return;
       }
       setMismatch(null);
@@ -170,24 +182,28 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
   };
 
   const handleImportHomography = async () => {
-    const api = await waitForApi();
-    const res = await api.import_homography(homographyImport);
-    if (!res.ok || !res.matrix) {
-      onNotify(res.error || "読み込みに失敗しました。", "danger");
-      return;
+    try {
+      const api = await waitForApi();
+      const res = await api.import_homography(homographyImport);
+      if (!res.ok || !res.matrix) {
+        onNotify(res.error || "読み込みに失敗しました。", "danger");
+        return;
+      }
+      onLoadedCompletion({
+        loaded: true,
+        has_embedded_metadata: Boolean(res.has_embedded_metadata),
+        matrix: res.matrix,
+        matrix_text: res.matrix_text || "",
+        output_path: res.output_path || homographyImport,
+        txt_path: res.txt_path || "",
+        txt_exists: Boolean(res.txt_exists),
+        bundle_path: res.bundle_path || "",
+        bundle_exists: Boolean(res.bundle_exists),
+        warped_preview_url: "",
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "danger");
     }
-    onLoadedCompletion({
-      loaded: true,
-      has_embedded_metadata: Boolean(res.has_embedded_metadata),
-      matrix: res.matrix,
-      matrix_text: res.matrix_text || "",
-      output_path: res.output_path || homographyImport,
-      txt_path: res.txt_path || "",
-      txt_exists: Boolean(res.txt_exists),
-      bundle_path: res.bundle_path || "",
-      bundle_exists: Boolean(res.bundle_exists),
-      warped_preview_url: "",
-    });
   };
 
   const diagBadgeStyles: Record<DiagnosticStatus, string> = {
@@ -271,7 +287,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               e.preventDefault();
               setDragImage(true);
             }}
-            onDragLeave={() => setDragImage(false)}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              setDragImage(false);
+            }}
             onDrop={(e) => {
               e.preventDefault();
               setDragImage(false);
@@ -305,7 +324,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
                 <div className="text-[12px] text-slate-600">
                   ここにドラッグ＆ドロップするか、クリックして選択
                 </div>
-                <div className="text-[11px] text-slate-400">PNG / JPG / BMP / TIFF</div>
+                <div className="text-[11px] text-slate-500">PNG / JPG / BMP / TIFF</div>
               </div>
             )}
           </button>
@@ -325,7 +344,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
         </div>
 
         {/* Bottom Left: Plane Real-World Dimensions */}
-        <div className="glass-panel rounded-2xl p-4 h-[44%] min-h-[190px] flex flex-col gap-3">
+        <div className="glass-panel rounded-2xl p-4 h-[44%] min-h-[210px] flex flex-col gap-3">
           <h2 className="text-[14px] font-bold text-slate-900 shrink-0">実寸設定</h2>
 
           <div className="grid grid-cols-2 gap-3 shrink-0">
@@ -334,6 +353,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               <NumericParamInput
                 value={homography.width}
                 fallbackValue={fallbackHomography.width}
+                allowEmpty
                 onValueChange={(nextValue) => onChangeHomography({ width: nextValue })}
                 placeholder="例: 2.0"
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
@@ -344,6 +364,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               <NumericParamInput
                 value={homography.height}
                 fallbackValue={fallbackHomography.height}
+                allowEmpty
                 onValueChange={(nextValue) => onChangeHomography({ height: nextValue })}
                 placeholder="例: 1.5"
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
@@ -353,7 +374,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
 
           <div
             ref={planePreviewRef}
-            className="flex-1 min-h-0 rounded-xl glass-subtle relative overflow-hidden"
+            className="flex-1 min-h-[88px] rounded-xl glass-subtle relative overflow-hidden"
           >
             <svg
               viewBox={`0 0 ${svgW} ${svgH}`}
@@ -657,7 +678,28 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               基準画像 {mismatch.imageSize[0]}×{mismatch.imageSize[1]} とキャリブレーション{" "}
               {mismatch.calibrationSize[0]}×{mismatch.calibrationSize[1]} のどちらに合わせるか選択してください。
             </p>
+            {mismatch.aspectRatioMismatch && (
+              <p className="text-[11px] font-semibold text-rose-800 mt-1">
+                ※ アスペクト比が異なります（例: 16:9 動画と 4:3 写真）。通常の拡大・縮小では歪みが破綻するため「センサー中央クロップ（アスペクト比維持）」を推奨します。
+              </p>
+            )}
             <div className="mt-2.5 flex flex-wrap gap-2">
+              {mismatch.aspectRatioMismatch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeResolutionChoice("center_crop");
+                    void handleProceed("center_crop");
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border ${
+                    resolutionChoice === "center_crop"
+                      ? "bg-blue-600 text-white border-blue-600"
+                      : "bg-white/85 text-slate-900 border-amber-400/60"
+                  }`}
+                >
+                  センサー中央クロップ（アスペクト比維持）
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -696,7 +738,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
             e.preventDefault();
             setImportDrag(true);
           }}
-          onDragLeave={() => setImportDrag(false)}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+            setImportDrag(false);
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setImportDrag(false);
@@ -745,7 +790,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void handleProceed()}
+            onClick={() => void handleProceed(mismatch ? resolutionChoice : undefined)}
             className="px-6 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm disabled:opacity-50"
           >
             {busy ? "歪み補正を準備中..." : "四隅の選択へ進む"}

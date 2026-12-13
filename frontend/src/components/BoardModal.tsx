@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FolderOpen, X } from "lucide-react";
 import { BoardForm, CalibrationForm, waitForApi } from "../api/bridge";
 import { NumericParamInput } from "./NumericParamInput";
@@ -32,6 +32,48 @@ export const BoardModal: React.FC<BoardModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [previewUrl, setPreviewUrl] = useState("");
   const [previewSize, setPreviewSize] = useState<{ w: number; h: number } | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setPreviewUrl("");
+    setPreviewSize(null);
+  }, [
+    calibration.squares_x,
+    calibration.squares_y,
+    calibration.square_length,
+    calibration.marker_length,
+    calibration.dictionary,
+    board.dpi,
+  ]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && (document.activeElement === first || !dialogRef.current.contains(document.activeElement))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (document.activeElement === last || !dialogRef.current.contains(document.activeElement))) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
 
@@ -77,6 +119,9 @@ export const BoardModal: React.FC<BoardModalProps> = ({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
         className="glass-modal rounded-3xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -104,6 +149,7 @@ export const BoardModal: React.FC<BoardModalProps> = ({
               <NumericParamInput
                 value={calibration.squares_x}
                 fallbackValue={fallbackCalibration.squares_x}
+                integerOnly
                 onValueChange={(nextValue) => onChangeCalibration({ squares_x: nextValue })}
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
@@ -113,6 +159,7 @@ export const BoardModal: React.FC<BoardModalProps> = ({
               <NumericParamInput
                 value={calibration.squares_y}
                 fallbackValue={fallbackCalibration.squares_y}
+                integerOnly
                 onValueChange={(nextValue) => onChangeCalibration({ squares_y: nextValue })}
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />
@@ -154,6 +201,7 @@ export const BoardModal: React.FC<BoardModalProps> = ({
               <NumericParamInput
                 value={board.dpi}
                 fallbackValue={fallbackBoard.dpi}
+                integerOnly
                 onValueChange={(nextValue) => onChangeBoard({ dpi: nextValue })}
                 className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
               />

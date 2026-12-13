@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any, Callable
 
@@ -71,6 +72,15 @@ def load_calibration_file(path: Path, resolve_metadata: MetadataResolver | None 
                 if rmse_values.size != 1 or not np.isfinite(rmse_values[0]):
                     raise ValueError("NPZのrmseは有限値1個である必要があります。")
                 rmse = float(rmse_values[0])
+            if "metadata_json" in archive.files:
+                try:
+                    raw_meta = archive["metadata_json"]
+                    meta_text = str(raw_meta.item() if raw_meta.shape == () else raw_meta.flat[0])
+                    parsed_meta = json.loads(meta_text)
+                    if isinstance(parsed_meta, dict):
+                        metadata = parsed_meta
+                except (ValueError, OSError):
+                    pass
     else:
         camera_matrix = np.asarray(np.load(path, allow_pickle=False), dtype=np.float64)
         distortion = None
@@ -108,18 +118,21 @@ def load_calibration_file(path: Path, resolve_metadata: MetadataResolver | None 
             "選択したNPYはカメラマトリックスではないようです。"
             "ホモグラフィ行列ではなく、キャリブレーションのカメラマトリックスを選択してください。"
         )
-    if distortion.size < 5 or not np.isfinite(distortion[:5]).all():
-        raise ValueError("歪み係数は有限値のk1, k2, p1, p2, k3が必要です。")
+    if distortion.size < 4 or not np.isfinite(distortion).all():
+        raise ValueError("歪み係数は有限値の4係数以上（k1, k2, p1, p2[, k3, ...]）が必要です。")
+    if distortion.size == 4:
+        distortion = np.concatenate([distortion, np.zeros(1, dtype=np.float64)])
     width, height = int(image_size[0]), int(image_size[1])
     if width < 1 or height < 1:
         raise ValueError("キャリブレーション画像解像度が不正です。")
     return {
         "camera_matrix": camera_matrix,
-        "distortion": np.asarray(distortion[:5], dtype=np.float64),
+        "distortion": np.asarray(distortion, dtype=np.float64),
         "width": width,
         "height": height,
         "rmse": rmse,
         "source": str(path),
+        "metadata": metadata,
     }
 
 
@@ -179,11 +192,23 @@ def check_radial_monotonicity(
     radii = np.sqrt(((corners[:, 0] - cx) / fx) ** 2 + ((corners[:, 1] - cy) / fy) ** 2)
     max_radius = float(np.max(radii))
     r = np.linspace(0.0, max_radius, samples)
-    coeffs = np.zeros(5, dtype=np.float64)
     flat = np.asarray(distortion, dtype=np.float64).ravel()
-    coeffs[: min(5, len(flat))] = flat[:5]
-    k1, k2, _, _, k3 = coeffs
-    derivative = 1.0 + 3.0 * k1 * r**2 + 5.0 * k2 * r**4 + 7.0 * k3 * r**6
+    coeffs = np.zeros(max(8, len(flat)), dtype=np.float64)
+    coeffs[: len(flat)] = flat
+    k1, k2, _, _, k3, k4, k5, k6 = coeffs[:8]
+    r2 = r * r
+    r4 = r2 * r2
+    r6 = r4 * r2
+    numer = 1.0 + k1 * r2 + k2 * r4 + k3 * r6
+    d_numer = 2.0 * k1 * r + 4.0 * k2 * r * r2 + 6.0 * k3 * r * r4
+    if len(flat) >= 8 and (k4 != 0.0 or k5 != 0.0 or k6 != 0.0):
+        denom = 1.0 + k4 * r2 + k5 * r4 + k6 * r6
+        if float(np.min(denom)) <= 0.0:
+            return False, float(np.min(denom)), max_radius
+        d_denom = 2.0 * k4 * r + 4.0 * k5 * r * r2 + 6.0 * k6 * r * r4
+        derivative = (numer / denom) + r * ((d_numer * denom - numer * d_denom) / (denom * denom))
+    else:
+        derivative = numer + r * d_numer
     minimum = float(np.min(derivative))
     return minimum > 0.0, minimum, max_radius
 
@@ -275,9 +300,9 @@ def evaluate_calibration_diagnostics(
     else:
         aspect_status, aspect_label = "danger", "比率異常"
 
-    # 3. Principal point offset from image center (relative to full W and H)
-    dx_px = cx - (w / 2.0)
-    dy_px = cy - (h / 2.0)
+    # 3. Principal point offset from image center (0-indexed pixel-center convention: (w - 1)/2)
+    dx_px = cx - ((w - 1) / 2.0)
+    dy_px = cy - ((h - 1) / 2.0)
     dx_pct = (dx_px / float(w)) * 100.0
     dy_pct = (dy_px / float(h)) * 100.0
     max_pp_pct = max(abs(dx_pct), abs(dy_pct))
@@ -363,6 +388,7 @@ def write_calibration_summary(
     output: Path,
     data: dict[str, object],
     filename: str = "calibration_summary.txt",
+    extra_metadata: dict[str, Any] | None = None,
 ) -> Path:
     camera_matrix = np.asarray(data["camera_matrix"], dtype=np.float64)
     distortion = np.asarray(data["distortion"], dtype=np.float64).ravel()
@@ -433,8 +459,37 @@ def write_calibration_summary(
         + "\n".join(distortion_lines)
         + "\n"
     )
+    if extra_metadata is None and isinstance(data.get("metadata"), dict):
+        extra_metadata = data.get("metadata")  # type: ignore[assignment]
+    if extra_metadata:
+        board_info = extra_metadata.get("board") if isinstance(extra_metadata.get("board"), dict) else {}
+        indices = extra_metadata.get("selected_frame_indices")
+        indices_text = ", ".join(str(i) for i in indices) if isinstance(indices, list) else "-"
+        meta_lines = [
+            f"実行日時: {extra_metadata.get('timestamp', '-')}",
+            f"動画ファイル: {extra_metadata.get('video_file', '-')}",
+            f"採用フレーム数: {extra_metadata.get('selected_count', '-')} / 候補 {extra_metadata.get('candidate_count', '-')}",
+            f"採用フレーム番号: {indices_text}",
+            f"和集合カバレッジ: {float(extra_metadata.get('union_coverage', 0.0)) * 100:.1f}%",
+            f"k3固定 (CALIB_FIX_K3): {'有効' if extra_metadata.get('k3_fixed') else '無効'}",
+            f"単調性フォールバック: {'使用' if extra_metadata.get('fallback_used') else '未使用'}",
+            f"OpenCV バージョン: {extra_metadata.get('opencv_version', '-')}",
+        ]
+        if board_info:
+            meta_lines.append(
+                f"ボード仕様: {board_info.get('squares_x')}×{board_info.get('squares_y')}, "
+                f"マス {board_info.get('square_length')}mm, マーカー {board_info.get('marker_length')}mm, "
+                f"{board_info.get('dictionary')}"
+            )
+        text += "\n実験メタデータ:\n" + "\n".join(meta_lines) + "\n"
     summary_path = output / filename
-    summary_path.write_text(text, encoding="utf-8")
+    tmp_path = output / f".{filename}.{os.getpid()}.tmp"
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, summary_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return summary_path
 
 

@@ -24,6 +24,7 @@ interface CalibrationPageProps {
   calibrationImport: string;
   dictionaries: string[];
   busy: boolean;
+  dropEnabled: boolean;
   progressPct: number;
   progressDetail: string;
   logs: LogEntry[];
@@ -52,6 +53,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   calibrationImport,
   dictionaries,
   busy,
+  dropEnabled,
   progressPct,
   progressDetail,
   logs,
@@ -80,14 +82,20 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
     colab.mode === "colab_notebook" ? "colab_notebook" : "colab_ssh"
   );
   const logEndRef = useRef<HTMLDivElement | null>(null);
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
 
   if (colab.mode === "colab_ssh" || colab.mode === "colab_notebook") {
     lastColabSubModeRef.current = colab.mode;
   }
 
+  const lastLogId = logs.length > 0 ? logs[logs.length - 1].id : 0;
+
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [logs.length]);
+    if (shouldAutoScrollRef.current) {
+      logEndRef.current?.scrollIntoView({ behavior: "auto" });
+    }
+  }, [lastLogId]);
 
   useEffect(() => {
     let active = true;
@@ -134,6 +142,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   }, [calibration.video]);
 
   useEffect(() => {
+    if (!dropEnabled) return;
     return subscribeFileDrops((paths) => {
       for (const p of paths) {
         const low = p.toLowerCase();
@@ -146,8 +155,12 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           return;
         }
       }
+      onNotify(
+        "対応していないファイル形式です（動画または .npz/.npy をドロップしてください）。",
+        "warning"
+      );
     });
-  }, [onChangeCalibration, onChangeImport]);
+  }, [dropEnabled, onChangeCalibration, onChangeImport, onNotify]);
 
   const handlePickVideo = async () => {
     const api = await waitForApi();
@@ -168,14 +181,18 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   };
 
   const handleImport = async () => {
-    const api = await waitForApi();
-    const res = await api.import_calibration(calibrationImport);
-    if (!res.ok || !res.calibration) {
-      onNotify(res.error || "読み込みに失敗しました。", "danger", "読込エラー");
-      return;
+    try {
+      const api = await waitForApi();
+      const res = await api.import_calibration(calibrationImport);
+      if (!res.ok || !res.calibration) {
+        onNotify(res.error || "読み込みに失敗しました。", "danger", "読込エラー");
+        return;
+      }
+      onCalibrationReady(res.calibration, res.suggested_homography_output, true);
+      onNotify("既存のキャリブレーションデータを読み込みました", "success");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "danger", "読込エラー");
     }
-    onCalibrationReady(res.calibration, res.suggested_homography_output, true);
-    onNotify("既存のキャリブレーションデータを読み込みました", "success");
   };
 
   const handleCopyLogs = async () => {
@@ -223,20 +240,27 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
 
           <button
             type="button"
+            disabled={busy}
             onClick={() => void handlePickVideo()}
             onDragOver={(e) => {
+              if (busy) return;
               e.preventDefault();
               setVideoDrag(true);
             }}
-            onDragLeave={() => setVideoDrag(false)}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              setVideoDrag(false);
+            }}
             onDrop={(e) => {
               e.preventDefault();
               setVideoDrag(false);
+              if (busy) return;
               const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
               if (f?.path) onChangeCalibration({ video: f.path });
             }}
             className={[
-              "btn-dropzone group flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden text-center transition-all duration-150 cursor-pointer",
+              "btn-dropzone group flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden text-center transition-all duration-150",
+              busy ? "opacity-60 cursor-not-allowed" : "cursor-pointer",
               videoDrag
                 ? "border-blue-500 bg-blue-500/10"
                 : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
@@ -260,7 +284,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                   <div className="text-[12px] text-slate-600 mt-1">
                     ここにドラッグ＆ドロップするか、クリックして選択
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-1">MP4 / AVI / MOV / MKV</div>
+                  <div className="text-[11px] text-slate-500 mt-1">MP4 / AVI / MOV / MKV</div>
                 </div>
               </>
             )}
@@ -270,9 +294,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
             <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
             <ScrollablePathInput
               value={calibration.video}
+              disabled={busy}
               onChange={(e) => onChangeCalibration({ video: e.target.value })}
               placeholder="選択された動画パス"
-              className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none"
+              className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none disabled:opacity-55"
             />
           </div>
         </div>
@@ -306,9 +331,16 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto mt-2 space-y-1 pr-1 font-mono text-[11px] leading-relaxed">
+          <div
+            ref={logContainerRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
+            }}
+            className="flex-1 min-h-0 overflow-y-auto mt-2 space-y-1 pr-1 font-mono text-[11px] leading-relaxed"
+          >
             {logs.length === 0 ? (
-              <div className="text-slate-400 py-4 text-center font-sans text-[12px]">
+              <div className="text-slate-500 py-4 text-center font-sans text-[12px]">
                 解析を実行するとここにログが蓄積されます
               </div>
             ) : (
@@ -350,14 +382,16 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
           <ScrollablePathInput
             value={calibration.output}
+            disabled={busy}
             onChange={(e) => onChangeCalibration({ output: e.target.value })}
             placeholder="出力フォルダを選択"
-            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-55"
           />
           <button
             type="button"
+            disabled={busy}
             onClick={() => void handlePickOutput()}
-            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
+            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80 disabled:opacity-45"
           >
             <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
             参照
@@ -371,9 +405,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
             <span className="text-[11px] text-slate-500">ArUco 辞書・ボード仕様・解析変域</span>
           </div>
 
-          {/* ArUco Dictionary + Real Sample + Board dimensions */}
-          <div className="rounded-xl glass-subtle p-3 flex flex-wrap items-center gap-4">
-            <div className="flex items-center gap-3">
+          {/* ArUco Dictionary + Board dimensions (left box) | k3 mode (separate right box) */}
+          <div className="flex items-stretch gap-3">
+            <div className="flex-1 min-w-0 rounded-xl glass-subtle p-3 flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-3">
               <div className="w-14 h-14 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden shadow-sm">
                 {arucoSample ? (
                   <img
@@ -390,8 +425,9 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 <div className="text-[11px] font-semibold text-slate-600">ArUco 辞書</div>
                 <select
                   value={calibration.dictionary}
+                  disabled={busy}
                   onChange={(e) => onChangeCalibration({ dictionary: e.target.value })}
-                  className="mt-1 rounded-lg bg-white/85 border border-white px-2.5 py-1 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  className="mt-1 rounded-lg bg-white/85 border border-white px-2.5 py-1 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-55"
                 >
                   {dictionaries.map((d) => (
                     <option key={d} value={d}>
@@ -407,14 +443,16 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 min-w-[230px] grid grid-cols-4 gap-2">
+            <div className="flex-1 min-w-[240px] grid grid-cols-4 gap-2.5">
               <label className="text-[11px] font-medium text-slate-600">
                 横マス
                 <NumericParamInput
                   value={calibration.squares_x}
                   fallbackValue={fallbackCalibration.squares_x}
+                  integerOnly
+                  disabled={busy}
                   onValueChange={(nextValue) => onChangeCalibration({ squares_x: nextValue })}
-                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
+                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums disabled:opacity-55"
                 />
               </label>
               <label className="text-[11px] font-medium text-slate-600">
@@ -422,8 +460,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 <NumericParamInput
                   value={calibration.squares_y}
                   fallbackValue={fallbackCalibration.squares_y}
+                  integerOnly
+                  disabled={busy}
                   onValueChange={(nextValue) => onChangeCalibration({ squares_y: nextValue })}
-                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
+                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums disabled:opacity-55"
                 />
               </label>
               <label className="text-[11px] font-medium text-slate-600">
@@ -431,8 +471,9 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 <NumericParamInput
                   value={calibration.square_length}
                   fallbackValue={fallbackCalibration.square_length}
+                  disabled={busy}
                   onValueChange={(nextValue) => onChangeCalibration({ square_length: nextValue })}
-                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
+                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums disabled:opacity-55"
                 />
               </label>
               <label className="text-[11px] font-medium text-slate-600">
@@ -440,10 +481,46 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 <NumericParamInput
                   value={calibration.marker_length}
                   fallbackValue={fallbackCalibration.marker_length}
+                  disabled={busy}
                   onValueChange={(nextValue) => onChangeCalibration({ marker_length: nextValue })}
-                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums"
+                  className="mt-1 w-full rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums disabled:opacity-55"
                 />
               </label>
+            </div>
+            </div>
+
+            <div className="shrink-0 rounded-xl glass-subtle px-3.5 py-3 flex flex-col justify-center">
+              <div className="text-[11px] font-semibold text-slate-600">歪み係数 k3</div>
+              <div className="mt-1.5 inline-flex rounded-xl bg-white/60 border border-white/80 p-0.5 gap-0.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  title="和集合カバレッジに応じて k3 固定を自動判定"
+                  onClick={() => onChangeCalibration({ k3_mode: "auto" })}
+                  className={[
+                    "btn-compact px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all duration-150 disabled:opacity-55",
+                    calibration.k3_mode !== "fixed"
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900",
+                  ].join(" ")}
+                >
+                  自動
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  title="k3 を常に 0 で固定 (CALIB_FIX_K3)"
+                  onClick={() => onChangeCalibration({ k3_mode: "fixed" })}
+                  className={[
+                    "btn-compact px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all duration-150 disabled:opacity-55",
+                    calibration.k3_mode === "fixed"
+                      ? "bg-white text-blue-700 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900",
+                  ].join(" ")}
+                >
+                  固定 (0)
+                </button>
+              </div>
             </div>
           </div>
 
@@ -493,11 +570,22 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 },
               ] as const
             ).map((item) => {
+              const parsedVal = Number(
+                isValidNumericString(calibration[item.key], { integerOnly: !item.isFloat })
+                  ? calibration[item.key].trim()
+                  : fallbackCalibration[item.key].trim()
+              );
+              const sliderMax =
+                Number.isFinite(parsedVal) && parsedVal > item.max
+                  ? item.isFloat
+                    ? Math.ceil(parsedVal * 10) / 10
+                    : Math.ceil(parsedVal)
+                  : item.max;
               const numVal = clampNum(
                 calibration[item.key],
                 fallbackCalibration[item.key],
                 item.min,
-                item.max,
+                sliderMax,
                 item.isFloat
               );
               return (
@@ -511,17 +599,20 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                   <input
                     type="range"
                     min={item.min}
-                    max={item.max}
+                    max={sliderMax}
                     step={item.step}
                     value={numVal}
+                    disabled={busy}
                     onChange={(e) => onChangeCalibration({ [item.key]: e.target.value })}
-                    className="glass-slider w-full"
+                    className="glass-slider w-full disabled:opacity-55"
                   />
                   <NumericParamInput
                     value={calibration[item.key]}
                     fallbackValue={fallbackCalibration[item.key]}
+                    integerOnly={!item.isFloat}
+                    disabled={busy}
                     onValueChange={(nextValue) => onChangeCalibration({ [item.key]: nextValue })}
-                    className="rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums text-right text-slate-900"
+                    className="rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums text-right text-slate-900 disabled:opacity-55"
                   />
                 </div>
               );
@@ -535,8 +626,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               <NumericParamInput
                 value={calibration.max_frames}
                 fallbackValue={fallbackCalibration.max_frames}
+                integerOnly
+                disabled={busy}
                 onValueChange={(nextValue) => onChangeCalibration({ max_frames: nextValue })}
-                className="rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums text-right text-slate-900"
+                className="rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums text-right text-slate-900 disabled:opacity-55"
               />
             </div>
           </div>
@@ -548,7 +641,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
             e.preventDefault();
             setImportDrag(true);
           }}
-          onDragLeave={() => setImportDrag(false)}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+            setImportDrag(false);
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setImportDrag(false);
@@ -563,14 +659,16 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">既存データ</span>
           <ScrollablePathInput
             value={calibrationImport}
+            disabled={busy}
             onChange={(e) => onChangeImport(e.target.value)}
             placeholder=".npz / .npy"
-            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-55"
           />
           <button
             type="button"
+            disabled={busy}
             onClick={() => void handlePickImport()}
-            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80"
+            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80 disabled:opacity-45"
           >
             <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
             参照

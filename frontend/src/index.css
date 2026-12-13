@@ -200,10 +200,10 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
   }
 }
 
-/* Quiet scrollbars: hidden by default, shown on hover or while scrolling */
+/* Subtle scrollbars: visible by default so scrollable areas are discoverable, brighter on hover */
 * {
   scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
+  scrollbar-color: rgba(100, 116, 139, 0.24) transparent;
 }
 
 *:hover,
@@ -221,13 +221,13 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: transparent;
+  background: rgba(100, 116, 139, 0.22);
   border-radius: 9999px;
 }
 
 *:hover::-webkit-scrollbar-thumb,
 *.is-scrolling::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.36);
+  background: rgba(100, 116, 139, 0.42);
 }
 
 *:hover::-webkit-scrollbar-thumb:hover,

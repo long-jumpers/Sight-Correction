@@ -19,19 +19,17 @@ from ..core.board import board_pixel_size, generate_board_image, parse_board_spe
 from ..core.calibration import ARUCO_DICTIONARIES, build_worker_command, build_worker_config
 from ..core.calibration_io import (
     CALIBRATION_FILE_EXTENSIONS,
-    distortion_from_metadata,
     evaluate_calibration_diagnostics,
-    image_size_from_metadata,
     load_calibration_file,
     read_calibration_result,
     resolve_calibration_output_plan,
-    rmse_quality,
     write_calibration_summary,
 )
 from ..core.homography import (
     HOMOGRAPHY_FILE_EXTENSIONS,
     IMAGE_EXTENSIONS,
     align_to_calibration_resolution,
+    align_to_center_crop,
     align_to_reference_resolution,
     build_metadata,
     compute_homography,
@@ -115,6 +113,7 @@ class CarryGraphyApi:
         self._window: Any = None
 
         self._lock = threading.Lock()
+        self._settings_lock = threading.Lock()
         self._calibration_process: subprocess.Popen[str] | None = None
         self._calibration_cancelled = False
         self._colab_thread: threading.Thread | None = None
@@ -126,6 +125,7 @@ class CarryGraphyApi:
         self._image_path: Path | None = None
         self._output_path: Path | None = None
         self._camera_matrix: np.ndarray | None = None
+        self._undistort_camera_matrix: np.ndarray | None = None
         self._distortion: np.ndarray | None = None
         self._calibration_camera_matrix: np.ndarray | None = None
         self._calibration_image_size: tuple[int, int] = (0, 0)
@@ -170,6 +170,7 @@ class CarryGraphyApi:
             "min_corners": "8",
             "max_frames": "0",
             "low_coverage": "0.40",
+            "k3_mode": "auto",
         }
         board_defaults = {
             "dpi": "300",
@@ -228,30 +229,31 @@ class CarryGraphyApi:
 
     def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            existing = self.settings_store.load()
-            cal_payload = {
-                k: v
-                for k, v in dict(payload.get("calibration", {})).items()
-                if k not in {"video", "output"}
-            }
-            hom_payload = {
-                k: v
-                for k, v in dict(payload.get("homography", {})).items()
-                if k not in {"image", "output"}
-            }
-            data = {
-                "calibration": cal_payload,
-                "board": dict(payload.get("board", {})),
-                "homography": hom_payload,
-                "colab": dict(payload.get("colab", {})),
-                "resolution_choice": str(payload.get("resolution_choice", "calibration")),
-                "loupe_enabled": bool(payload.get("loupe_enabled", True)),
-                "advanced_calibration_open": bool(payload.get("advanced_calibration_open", False)),
-                "directories": dict(self._directories),
-            }
-            if isinstance(existing.get("geometry"), str):
-                data["geometry"] = existing["geometry"]
-            self.settings_store.save(data)
+            with self._settings_lock:
+                existing = self.settings_store.load()
+                cal_payload = {
+                    k: v
+                    for k, v in dict(payload.get("calibration", {})).items()
+                    if k not in {"video", "output"}
+                }
+                hom_payload = {
+                    k: v
+                    for k, v in dict(payload.get("homography", {})).items()
+                    if k not in {"image", "output"}
+                }
+                data = {
+                    "calibration": cal_payload,
+                    "board": dict(payload.get("board", {})),
+                    "homography": hom_payload,
+                    "colab": dict(payload.get("colab", {})),
+                    "resolution_choice": str(payload.get("resolution_choice", "calibration")),
+                    "loupe_enabled": bool(payload.get("loupe_enabled", True)),
+                    "advanced_calibration_open": bool(payload.get("advanced_calibration_open", False)),
+                    "directories": dict(self._directories),
+                }
+                if isinstance(existing.get("geometry"), str):
+                    data["geometry"] = existing["geometry"]
+                self.settings_store.save(data)
             return {"ok": True}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -268,8 +270,12 @@ class CarryGraphyApi:
             dlg_save = getattr(file_dialog_enum, "SAVE", getattr(webview, "SAVE_DIALOG", 30))
 
             start_dir = initial_dir or self._directories.get(kind, "")
-            if start_dir and not Path(start_dir).exists():
-                start_dir = str(Path(start_dir).parent) if Path(start_dir).parent.exists() else ""
+            if start_dir:
+                start_path = Path(start_dir)
+                if start_path.is_file():
+                    start_dir = str(start_path.parent)
+                elif not start_path.exists():
+                    start_dir = str(start_path.parent) if start_path.parent.exists() else ""
 
             if kind in {"folder", "homography_folder"}:
                 result = self._window.create_file_dialog(dlg_folder, directory=start_dir)
@@ -308,9 +314,10 @@ class CarryGraphyApi:
                     Path(selected) if kind in {"folder", "homography_folder"} else Path(selected).parent
                 )
                 try:
-                    existing = self.settings_store.load()
-                    existing["directories"] = dict(self._directories)
-                    self.settings_store.save(existing)
+                    with self._settings_lock:
+                        existing = self.settings_store.load()
+                        existing["directories"] = dict(self._directories)
+                        self.settings_store.save(existing)
                 except Exception:
                     pass
             return {"ok": True, "cancelled": False, "path": selected}
@@ -354,8 +361,8 @@ class CarryGraphyApi:
             output_path = Path(output_raw)
             if output_path.suffix.lower() != ".png":
                 output_path = output_path.with_suffix(".png")
-            width_px, height_px = board_pixel_size(spec)
             image = save_board_image(spec, output_path)
+            width_px, height_px = int(image.shape[1]), int(image.shape[0])
             preview_url = self.image_server.set_image("board", image, ext=".png")
             return {
                 "ok": True,
@@ -542,6 +549,46 @@ class CarryGraphyApi:
             out_dir = APP_DIR / out_dir
         return {"ok": True, **resolve_homography_output_plan(out_dir)}
 
+    def is_calibration_running(self) -> bool:
+        with self._lock:
+            local_busy = self._calibration_process is not None and self._calibration_process.poll() is None
+            colab_busy = self._colab_thread is not None and self._colab_thread.is_alive()
+            return local_busy or colab_busy
+
+    def _emit_calibration_summary_logs(self, data: dict[str, Any], target_path: Path) -> None:
+        meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        if meta:
+            cov_pct = float(meta.get("union_coverage", 0.0)) * 100.0
+            self._emit_event(
+                "pywebview:calibration",
+                {
+                    "type": "log",
+                    "line": (
+                        f"採用フレーム: {meta.get('selected_count', '-')} / "
+                        f"候補 {meta.get('candidate_count', '-')} "
+                        f"(和集合カバレッジ {cov_pct:.1f}%)"
+                    ),
+                },
+            )
+            k3_fixed_label = "有効" if meta.get("k3_fixed") else "無効"
+            k3_mode_label = "固定 (0)" if meta.get("k3_mode") == "fixed" else "自動"
+            self._emit_event(
+                "pywebview:calibration",
+                {
+                    "type": "log",
+                    "line": f"k3 固定 (CALIB_FIX_K3): {k3_fixed_label} (設定: {k3_mode_label})",
+                },
+            )
+            if meta.get("fallback_used"):
+                self._emit_event(
+                    "pywebview:calibration",
+                    {
+                        "type": "log",
+                        "line": "単調性フォールバック: 使用 (CALIB_FIX_K2 | CALIB_FIX_K3 で再計算)",
+                    },
+                )
+        self._emit_event("pywebview:calibration", {"type": "log", "line": f"保存先: {target_path}"})
+
     def start_calibration(self, values: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             local_busy = self._calibration_process is not None and self._calibration_process.poll() is None
@@ -585,6 +632,7 @@ class CarryGraphyApi:
                 "min_corners": int(str(values.get("min_corners", "8"))),
                 "max_frames": int(str(values.get("max_frames", "0"))),
                 "low_coverage": float(str(values.get("low_coverage", "0.40"))),
+                "k3_mode": str(values.get("k3_mode", "auto")),
             })
         except ValueError as exc:
             return {"ok": False, "error": f"設定値の形式が正しくありません: {exc}"}
@@ -607,18 +655,34 @@ class CarryGraphyApi:
                         api_token = str(values.get("colab_token", "")).strip()
 
                     client = ColabClient(server_url, api_token)
+                    colab_fallback_logged = False
+
+                    def _on_colab_progress(prog: dict[str, Any]) -> None:
+                        nonlocal colab_fallback_logged
+                        if not colab_fallback_logged and prog.get("stage") == "fallback":
+                            colab_fallback_logged = True
+                            self._emit_event(
+                                "pywebview:calibration",
+                                {
+                                    "type": "log",
+                                    "line": "単調性チェックのため制約を追加して再計算しています...",
+                                },
+                            )
+                        self._emit_event("pywebview:calibration", {"type": "progress", "progress": prog})
+
                     client.run_calibration_job(
                         video_path,
                         config,
                         output_dir,
                         output_filename=npz_filename,
                         cancel_event=self._colab_cancel_event,
-                        progress_cb=lambda prog: self._emit_event("pywebview:calibration", {"type": "progress", "progress": prog}),
+                        progress_cb=_on_colab_progress,
                         log_cb=lambda line: self._emit_event("pywebview:calibration", {"type": "log", "line": line}),
                     )
                     data = read_calibration_result(output_dir, filename=npz_filename)
                     summary_path = write_calibration_summary(output_dir, data, filename=summary_filename)
                     self._calibration_data = data
+                    self._emit_calibration_summary_logs(data, output_dir / npz_filename)
                     suggested_hom = str(_derive_homography_output_dir(output_dir, is_file=False))
                     self._emit_event(
                         "pywebview:calibration",
@@ -663,6 +727,7 @@ class CarryGraphyApi:
                 )
                 with self._lock:
                     self._calibration_process = proc
+                local_fallback_logged = False
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
                     line = raw_line.rstrip("\r\n")
@@ -672,7 +737,18 @@ class CarryGraphyApi:
                         except json.JSONDecodeError:
                             self._emit_event("pywebview:calibration", {"type": "log", "line": line})
                         else:
+                            if not local_fallback_logged and progress.get("stage") == "fallback":
+                                local_fallback_logged = True
+                                self._emit_event(
+                                    "pywebview:calibration",
+                                    {
+                                        "type": "log",
+                                        "line": "単調性チェックのため制約を追加して再計算しています...",
+                                    },
+                                )
                             self._emit_event("pywebview:calibration", {"type": "progress", "progress": progress})
+                    elif line.startswith("SUMMARY "):
+                        continue
                     elif line:
                         self._emit_event("pywebview:calibration", {"type": "log", "line": line})
                 return_code = proc.wait()
@@ -693,6 +769,7 @@ class CarryGraphyApi:
                 data = read_calibration_result(output_dir, filename=npz_filename)
                 summary_path = write_calibration_summary(output_dir, data, filename=summary_filename)
                 self._calibration_data = data
+                self._emit_calibration_summary_logs(data, output_dir / npz_filename)
                 suggested_hom = str(_derive_homography_output_dir(output_dir, is_file=False))
                 self._emit_event(
                     "pywebview:calibration",
@@ -726,11 +803,18 @@ class CarryGraphyApi:
                 return {"ok": True, "cancelled": colab_active}
             self._calibration_cancelled = True
         try:
-            proc.terminate()
-            try:
-                proc.wait(timeout=1.5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            if sys.platform.startswith("win") and proc.pid:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=5,
+                )
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
         except Exception:
             pass
         return {"ok": True, "cancelled": True}
@@ -785,9 +869,11 @@ class CarryGraphyApi:
 
         if (width, height) != (cal_w, cal_h):
             if resolution_mode is None:
+                aspect_mismatch = abs((width / float(height)) - (cal_w / float(cal_h))) > 0.01
                 return {
                     "ok": True,
                     "needs_resolution_choice": True,
+                    "aspect_ratio_mismatch": aspect_mismatch,
                     "image_size": [width, height],
                     "calibration_size": [cal_w, cal_h],
                 }
@@ -799,17 +885,30 @@ class CarryGraphyApi:
                 image, camera_matrix, alignment = align_to_reference_resolution(
                     image, cal_camera_matrix, (width, height), (cal_w, cal_h)
                 )
+            elif resolution_mode == "center_crop":
+                image, camera_matrix, alignment = align_to_center_crop(
+                    image, cal_camera_matrix, (width, height), (cal_w, cal_h)
+                )
             else:
                 return {"ok": False, "error": f"不明な解像度調整モードです: {resolution_mode}"}
         else:
             camera_matrix = cal_camera_matrix.copy()
             alignment = {"mode": "same_resolution"}
 
-        undistorted = cv2.undistort(image, camera_matrix, distortion)
+        proc_h, proc_w = image.shape[:2]
+        new_camera_matrix, _ = cv2.getOptimalNewCameraMatrix(
+            camera_matrix,
+            distortion,
+            (proc_w, proc_h),
+            alpha=1.0,
+            newImgSize=(proc_w, proc_h),
+        )
+        undistorted = cv2.undistort(image, camera_matrix, distortion, None, new_camera_matrix)
         out_h, out_w = undistorted.shape[:2]
 
         self._image_path = img_path
         self._camera_matrix = camera_matrix
+        self._undistort_camera_matrix = new_camera_matrix
         self._distortion = distortion
         self._calibration_camera_matrix = cal_camera_matrix
         self._calibration_image_size = (cal_w, cal_h)
@@ -896,6 +995,7 @@ class CarryGraphyApi:
             image_size=(self._image_width, self._image_height),
             image_path=self._image_path,
             camera_matrix=self._camera_matrix,
+            undistort_camera_matrix=self._undistort_camera_matrix,
             calibration_camera_matrix=self._calibration_camera_matrix,
             calibration_image_size=self._calibration_image_size,
             image_alignment=self._image_alignment,
