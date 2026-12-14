@@ -18,7 +18,7 @@ interface PointPageProps {
   onBack: () => void;
 }
 
-export const PointPage: React.FC<PointPageProps> = ({
+export const PointPage: React.FC<PointPageProps> = React.memo(({
   imageUrl,
   imageWidth,
   imageHeight,
@@ -289,4 +289,4 @@ export const PointPage: React.FC<PointPageProps> = ({
       />
     </div>
   );
-};
+});

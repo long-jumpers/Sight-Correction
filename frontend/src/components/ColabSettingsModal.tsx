@@ -13,7 +13,7 @@ interface ColabSettingsModalProps {
   onClose: () => void;
 }
 
-export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
+export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = React.memo(({
   open,
   colab,
   runtimes,
@@ -346,4 +346,4 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = ({
       </div>
     </div>
   );
-};
+});

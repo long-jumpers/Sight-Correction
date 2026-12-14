@@ -27,7 +27,7 @@ function calcSegmentMetrics(seg: MeasureSegment, mmPerPx: number) {
   };
 }
 
-export const MeasureModal: React.FC<MeasureModalProps> = ({
+export const MeasureModal: React.FC<MeasureModalProps> = React.memo(({
   open,
   imageUrl,
   imageWidth,
@@ -62,11 +62,11 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
   }, []);
 
   useEffect(() => {
-    document.body.classList.toggle("measure-modal-open", visible);
+    document.body.classList.toggle("measure-modal-open", rendered);
     return () => {
       document.body.classList.remove("measure-modal-open");
     };
-  }, [visible]);
+  }, [rendered]);
 
   const handleCompleteSegment = useCallback(
     (p1: [number, number], p2: [number, number]) => {
@@ -181,29 +181,26 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
 
   return createPortal(
     <>
-      {/* 1. Single full-screen dim scrim (no backdrop-filter, zero seams) */}
+      {/* 1. Single full-screen dim scrim (consistent with other modals, GPU-friendly opacity fade) */}
       <div
         className={[
-          "fixed inset-0 z-50 bg-slate-900/30 transition-opacity duration-200 ease-out",
+          "fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-sm transition-opacity duration-200 ease-out will-change-[opacity]",
           visible ? "opacity-100" : "opacity-0",
         ].join(" ")}
         onClick={onClose}
       />
 
-      {/* 2. Unified single rounded modal card (no backdrop-filter; seamless blur behind) */}
+      {/* 2. Unified single rounded modal card */}
       <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-4">
         <div
           className={[
-            "pointer-events-auto rounded-3xl w-[94vw] h-[90vh] overflow-hidden bg-white/[0.86] border border-white/95 shadow-[0_24px_64px_rgba(15,23,42,0.18)] flex flex-col transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "pointer-events-auto rounded-3xl w-[94vw] h-[90vh] overflow-hidden bg-white/[0.88] border border-white/95 shadow-[0_24px_64px_rgba(15,23,42,0.18)] flex flex-col will-change-[transform,opacity] transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
             visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4",
           ].join(" ")}
           onClick={(e) => e.stopPropagation()}
         >
           {/* Top Toolbar */}
-          <div
-            style={{ "--reveal-index": 0 } as React.CSSProperties}
-            className="animate-box-reveal px-5 py-3 border-b border-white/75 flex items-center justify-between gap-4 shrink-0"
-          >
+          <div className="px-5 py-3 border-b border-white/75 flex items-center justify-between gap-4 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-600 flex items-center justify-center shrink-0">
                 <Ruler className="w-4 h-4" />
@@ -254,10 +251,7 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
 
           {/* Body: MeasureCanvas + Right Measurement Dock */}
           <div className="flex-1 min-h-0 p-4 flex gap-4">
-            <div
-              style={{ "--reveal-index": 1 } as React.CSSProperties}
-              className="animate-box-reveal flex-1 min-w-0"
-            >
+            <div className="flex-1 min-w-0">
               <MeasureCanvas
                 imageUrl={imageUrl}
                 imageWidth={imageWidth}
@@ -276,10 +270,7 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
               />
             </div>
 
-            <div
-              style={{ "--reveal-index": 2 } as React.CSSProperties}
-              className="animate-box-reveal w-[290px] shrink-0 bg-white/65 border border-white/85 shadow-sm rounded-2xl p-4 flex flex-col gap-3 min-h-0"
-            >
+            <div className="w-[290px] shrink-0 bg-white/65 border border-white/85 shadow-sm rounded-2xl p-4 flex flex-col gap-3 min-h-0">
               {/* Top Card: Selected Segment */}
               <div className="rounded-xl glass-subtle p-3 space-y-2 shrink-0">
                 <div className="flex items-center justify-between gap-2">
@@ -406,4 +397,4 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
     </>,
     document.body
   );
-};
+});

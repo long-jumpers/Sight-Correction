@@ -14,7 +14,7 @@ interface ToastContainerProps {
   onDismiss: (id: number) => void;
 }
 
-export const ToastContainer: React.FC<ToastContainerProps> = ({ items, onDismiss }) => {
+export const ToastContainer: React.FC<ToastContainerProps> = React.memo(({ items, onDismiss }) => {
   if (items.length === 0) return null;
 
   return (
@@ -62,4 +62,4 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ items, onDismiss
       })}
     </div>
   );
-};
+});

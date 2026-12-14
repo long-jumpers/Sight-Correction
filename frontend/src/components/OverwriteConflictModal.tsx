@@ -19,7 +19,7 @@ interface OverwriteConflictModalProps {
   onCancel: () => void;
 }
 
-export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
+export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = React.memo(({
   open,
   info,
   busy = false,
@@ -181,4 +181,4 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = ({
       </div>
     </div>
   );
-};
+});
