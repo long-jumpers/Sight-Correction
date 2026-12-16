@@ -61,13 +61,6 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
     setZoomLabel(label);
   }, []);
 
-  useEffect(() => {
-    document.body.classList.toggle("measure-modal-open", visible);
-    return () => {
-      document.body.classList.remove("measure-modal-open");
-    };
-  }, [visible]);
-
   const handleCompleteSegment = useCallback(
     (p1: [number, number], p2: [number, number]) => {
       const maxId = segmentsRef.current.reduce((acc, s) => Math.max(acc, s.id), 0);
@@ -190,11 +183,11 @@ export const MeasureModal: React.FC<MeasureModalProps> = ({
         onClick={onClose}
       />
 
-      {/* 2. Unified single rounded modal card (no backdrop-filter; seamless blur behind) */}
+      {/* 2. Unified single rounded modal card (no backdrop-filter) */}
       <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-4">
         <div
           className={[
-            "pointer-events-auto rounded-3xl w-[94vw] h-[90vh] overflow-hidden bg-white/[0.86] border border-white/95 shadow-[0_24px_64px_rgba(15,23,42,0.18)] flex flex-col transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+            "pointer-events-auto rounded-3xl w-[94vw] h-[90vh] overflow-hidden bg-white/[0.90] border border-white/95 shadow-[0_24px_64px_rgba(15,23,42,0.18)] flex flex-col transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
             visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4",
           ].join(" ")}
           onClick={(e) => e.stopPropagation()}

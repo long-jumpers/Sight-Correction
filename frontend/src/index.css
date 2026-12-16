@@ -40,25 +40,9 @@
 }
 
 .glass-modal {
-  background: rgba(255, 255, 255, 0.84);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.92);
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.16);
-}
-
-.app-main-surface {
-  transition: filter 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-body.measure-modal-open .app-main-surface {
-  filter: blur(8px);
-}
-
-body.measure-modal-open .app-main-surface .glass-panel {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  background: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.18);
 }
 
 .segment-active {
@@ -281,7 +265,6 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
   .animate-toast-in {
     animation: none !important;
   }
-  .app-main-surface,
   .toast-leaving {
     transition-duration: 0ms !important;
   }

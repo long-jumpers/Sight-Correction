@@ -798,8 +798,8 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
           return createPortal(
             <div
               className={[
-                "fixed inset-0 z-50 flex items-center justify-center p-4 transition-[opacity,backdrop-filter,background-color] duration-200 ease-out",
-                diagVisible ? "bg-slate-900/35 backdrop-blur-sm opacity-100" : "bg-slate-900/0 backdrop-blur-none opacity-0",
+                "fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/35 transition-opacity duration-200 ease-out",
+                diagVisible ? "opacity-100" : "opacity-0",
               ].join(" ")}
               onClick={() => setDiagModal("none")}
             >
@@ -1048,8 +1048,8 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
         createPortal(
           <div
             className={[
-              "fixed inset-0 z-50 flex items-center justify-center p-4 transition-[opacity,backdrop-filter,background-color] duration-200 ease-out",
-              diagVisible ? "bg-slate-900/35 backdrop-blur-sm opacity-100" : "bg-slate-900/0 backdrop-blur-none opacity-0",
+              "fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/35 transition-opacity duration-200 ease-out",
+              diagVisible ? "opacity-100" : "opacity-0",
             ].join(" ")}
             onClick={() => setDiagModal("none")}
           >

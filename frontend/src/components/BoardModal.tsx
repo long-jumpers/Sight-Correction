@@ -118,8 +118,8 @@ export const BoardModal: React.FC<BoardModalProps> = ({
   return (
     <div
       className={[
-        "fixed inset-0 z-50 flex items-center justify-center p-6 transition-[opacity,backdrop-filter,background-color] duration-200 ease-out",
-        visible ? "bg-slate-900/25 backdrop-blur-sm opacity-100" : "bg-slate-900/0 backdrop-blur-none opacity-0",
+        "fixed inset-0 z-50 flex items-center justify-center p-6 bg-slate-900/30 transition-opacity duration-200 ease-out",
+        visible ? "opacity-100" : "opacity-0",
       ].join(" ")}
       onClick={onClose}
     >
