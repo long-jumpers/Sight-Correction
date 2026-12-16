@@ -48,7 +48,7 @@ const DEFAULT_CALIBRATION: CalibrationForm = {
 };
 
 const DEFAULT_BOARD: BoardForm = { dpi: "300", output: "" };
-const DEFAULT_HOMOGRAPHY: HomographyForm = { image: "", width: "", height: "", output: "" };
+const DEFAULT_HOMOGRAPHY: HomographyForm = { image: "", frame_index: 0, width: "", height: "", output: "" };
 
 const CALIBRATION_NUMERIC_KEYS = [
   "squares_x",

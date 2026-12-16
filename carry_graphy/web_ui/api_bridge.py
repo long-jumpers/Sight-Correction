@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 
 from ..core.board import board_pixel_size, generate_board_image, parse_board_spec, save_board_image
-from ..core.calibration import ARUCO_DICTIONARIES, build_worker_command, build_worker_config
+from ..core.calibration import ARUCO_DICTIONARIES, VIDEO_EXTENSIONS, build_worker_command, build_worker_config
 from ..core.calibration_io import (
     CALIBRATION_FILE_EXTENSIONS,
     evaluate_calibration_diagnostics,
@@ -131,6 +131,136 @@ def _serialize_calibration_data(data: dict[str, Any], source_path: str = "") -> 
     }
 
 
+class _VideoFrameSession:
+    """Thread-safe VideoCapture session for fast frame preview and extraction."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._path: Path | None = None
+        self._cap: cv2.VideoCapture | None = None
+        self._frame_count = 0
+        self._fps = 0.0
+        self._width = 0
+        self._height = 0
+        self._next_pos = 0
+        self._last_index = -1
+        self._last_frame: np.ndarray | None = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._release_locked()
+
+    def _release_locked(self) -> None:
+        if self._cap is not None:
+            try:
+                self._cap.release()
+            except Exception:
+                pass
+            self._cap = None
+        self._path = None
+        self._frame_count = 0
+        self._fps = 0.0
+        self._width = 0
+        self._height = 0
+        self._next_pos = 0
+        self._last_index = -1
+        self._last_frame = None
+
+    def _open_locked(self, video_path: Path) -> None:
+        self._release_locked()
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            raise RuntimeError(f"動画を開けませんでした: {video_path}")
+        self._path = video_path
+        self._cap = cap
+        self._frame_count = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
+        self._fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        self._width = max(0, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0))
+        self._height = max(0, int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0))
+        self._next_pos = 0
+
+    def read_frame(self, video_path: Path, frame_index: int = 0) -> tuple[np.ndarray, dict[str, Any]]:
+        resolved = video_path.resolve()
+        with self._lock:
+            if self._path != resolved or self._cap is None or not self._cap.isOpened():
+                self._open_locked(resolved)
+            assert self._cap is not None
+
+            target = max(0, int(frame_index))
+            if self._frame_count > 0:
+                target = min(target, self._frame_count - 1)
+
+            if self._last_index == target and self._last_frame is not None:
+                return self._last_frame.copy(), self._meta_locked(target)
+
+            frame: np.ndarray | None = None
+            ok = False
+
+            # Fast path: sequential or short forward step avoids expensive keyframe re-seek
+            if target == self._next_pos:
+                ok, frame = self._cap.read()
+                if ok and frame is not None and frame.size > 0:
+                    self._next_pos = target + 1
+            elif self._next_pos < target <= self._next_pos + 8:
+                step_ok = True
+                for _ in range(target - self._next_pos):
+                    if not self._cap.grab():
+                        step_ok = False
+                        break
+                    self._next_pos += 1
+                if step_ok:
+                    ok, frame = self._cap.read()
+                    if ok and frame is not None and frame.size > 0:
+                        self._next_pos = target + 1
+
+            if not ok or frame is None or frame.size == 0:
+                self._cap.set(cv2.CAP_PROP_POS_FRAMES, float(target))
+                ok, frame = self._cap.read()
+                if ok and frame is not None and frame.size > 0:
+                    self._next_pos = target + 1
+                elif target > 0:
+                    # Some muxers overestimate CAP_PROP_FRAME_COUNT by 1-2 frames
+                    for fallback in (target - 1, target - 2, 0):
+                        if fallback < 0:
+                            continue
+                        self._cap.set(cv2.CAP_PROP_POS_FRAMES, float(fallback))
+                        ok, frame = self._cap.read()
+                        if ok and frame is not None and frame.size > 0:
+                            target = fallback
+                            self._next_pos = target + 1
+                            if fallback > 0 and self._frame_count > target + 1:
+                                self._frame_count = target + 1
+                            break
+
+            if not ok or frame is None or frame.size == 0:
+                self._release_locked()
+                raise RuntimeError(f"動画フレーム #{target} を読み込めませんでした: {video_path}")
+
+            h, w = frame.shape[:2]
+            if self._width <= 0 or self._height <= 0:
+                self._width = int(w)
+                self._height = int(h)
+            self._last_index = target
+            self._last_frame = frame
+            return frame.copy(), self._meta_locked(target)
+
+    def _meta_locked(self, frame_index: int) -> dict[str, Any]:
+        duration_sec = (
+            (self._frame_count / self._fps)
+            if (self._frame_count > 0 and self._fps > 0)
+            else 0.0
+        )
+        return {
+            "is_video": True,
+            "frame_index": int(frame_index),
+            "frame_count": int(self._frame_count),
+            "fps": round(self._fps, 3) if self._fps > 0 else 0.0,
+            "duration_sec": round(duration_sec, 2),
+            "width": int(self._width),
+            "height": int(self._height),
+        }
+
+
 class CarryGraphyApi:
     """Exposed as ``window.pywebview.api`` inside PyWebView."""
 
@@ -155,6 +285,9 @@ class CarryGraphyApi:
         # Active workflow state
         self._calibration_data: dict[str, Any] | None = None
         self._image_path: Path | None = None
+        self._image_is_video = False
+        self._image_frame_index = 0
+        self._video_session = _VideoFrameSession()
         self._output_path: Path | None = None
         self._camera_matrix: np.ndarray | None = None
         self._undistort_camera_matrix: np.ndarray | None = None
@@ -217,6 +350,7 @@ class CarryGraphyApi:
         }
         hom_defaults = {
             "image": "",
+            "frame_index": 0,
             "width": "",
             "height": "",
             "output": "",
@@ -240,8 +374,11 @@ class CarryGraphyApi:
             for k, v in cal_defaults.items()
         }
         loaded_hom = {
-            k: ("" if k in {"image", "output"} else str(saved_hom.get(k, v)))
-            for k, v in hom_defaults.items()
+            "image": "",
+            "frame_index": 0,
+            "width": str(saved_hom.get("width", hom_defaults["width"])),
+            "height": str(saved_hom.get("height", hom_defaults["height"])),
+            "output": "",
         }
         return {
             "ok": True,
@@ -335,7 +472,12 @@ class CarryGraphyApi:
             else:
                 filters = {
                     "video": ("動画ファイル (*.mp4;*.avi;*.mov;*.mkv;*.m4v)", "すべてのファイル (*.*)"),
-                    "image": ("画像ファイル (*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff)", "すべてのファイル (*.*)"),
+                    "image": (
+                        "画像と動画ファイル (*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.mp4;*.avi;*.mov;*.mkv;*.m4v)",
+                        "画像ファイル (*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff)",
+                        "動画ファイル (*.mp4;*.avi;*.mov;*.mkv;*.m4v)",
+                        "すべてのファイル (*.*)",
+                    ),
                     "calibration_file": ("キャリブレーション結果 (*.npz;*.npy)", "すべてのファイル (*.*)"),
                     "homography_file": ("ホモグラフィ行列 (*.npy;*.npz)", "すべてのファイル (*.*)"),
                 }.get(kind, ("すべてのファイル (*.*)",))
@@ -445,32 +587,89 @@ class CarryGraphyApi:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def preview_reference_image(self, image_path_str: str) -> dict[str, Any]:
-        raw_path = image_path_str.strip()
-        if not raw_path:
-            return {"ok": False, "error": "基準画像パスが空です。"}
-        img_path = Path(raw_path)
-        if not img_path.is_file():
-            return {"ok": False, "error": f"基準画像が見つかりません: {img_path}"}
-        image = read_image_color(img_path)
-        if image is None or image.size == 0:
-            return {"ok": False, "error": f"画像を読み込めませんでした: {img_path}"}
+    def _load_reference_media(
+        self,
+        media_path: Path,
+        frame_index: int = 0,
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        suffix = media_path.suffix.lower()
+        if suffix in IMAGE_EXTENSIONS:
+            image = read_image_color(media_path)
+            if image is None or image.size == 0:
+                raise RuntimeError(f"画像を読み込めませんでした: {media_path}")
+            h, w = image.shape[:2]
+            return image, {
+                "is_video": False,
+                "frame_index": 0,
+                "frame_count": 1,
+                "fps": 0.0,
+                "duration_sec": 0.0,
+                "width": int(w),
+                "height": int(h),
+            }
+        if suffix in VIDEO_EXTENSIONS:
+            return self._video_session.read_frame(media_path, frame_index=frame_index)
+        raise RuntimeError(f"対応していないファイル形式です: {media_path.suffix}")
+
+    @staticmethod
+    def _resize_preview_frame(image: np.ndarray, max_dim_limit: int) -> np.ndarray:
         height, width = image.shape[:2]
         max_dim = max(width, height)
-        if max_dim > 960:
-            scale = 960.0 / float(max_dim)
-            thumb = cv2.resize(
-                image,
-                (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
-                interpolation=cv2.INTER_AREA,
-            )
-        else:
-            thumb = image
-        preview_url = self.image_server.set_image("reference_preview", thumb, ext=".png")
+        if max_dim <= max_dim_limit:
+            return image
+        scale = float(max_dim_limit) / float(max_dim)
+        return cv2.resize(
+            image,
+            (max(1, int(round(width * scale))), max(1, int(round(height * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+
+    def preview_reference_image(
+        self,
+        image_path_str: str,
+        frame_index: int = 0,
+    ) -> dict[str, Any]:
+        raw_path = image_path_str.strip()
+        if not raw_path:
+            return {"ok": False, "error": "基準画像・動画パスが空です。"}
+        img_path = Path(raw_path)
+        if not img_path.is_file():
+            return {"ok": False, "error": f"ファイルが見つかりません: {img_path}"}
+        try:
+            image, meta = self._load_reference_media(img_path, frame_index=frame_index)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        thumb = self._resize_preview_frame(image, 960)
+        ext = ".jpg" if meta["is_video"] else ".png"
+        preview_url = self.image_server.set_image("reference_preview", thumb, ext=ext)
         return {
             "ok": True,
-            "width": int(width),
-            "height": int(height),
+            **meta,
+            "preview_url": preview_url,
+        }
+
+    def preview_video_frame(
+        self,
+        video_path_str: str,
+        frame_index: int = 0,
+    ) -> dict[str, Any]:
+        raw_path = str(video_path_str or "").strip()
+        if not raw_path:
+            return {"ok": False, "error": "動画パスが空です。"}
+        video_path = Path(raw_path)
+        if not video_path.is_file():
+            return {"ok": False, "error": f"動画ファイルが見つかりません: {video_path}"}
+        if video_path.suffix.lower() not in VIDEO_EXTENSIONS:
+            return {"ok": False, "error": f"対応していない動画形式です: {video_path.suffix}"}
+        try:
+            frame, meta = self._video_session.read_frame(video_path, frame_index=frame_index)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        thumb = self._resize_preview_frame(frame, 1280)
+        preview_url = self.image_server.set_image("frame_picker_preview", thumb, ext=".jpg")
+        return {
+            "ok": True,
+            **meta,
             "preview_url": preview_url,
         }
 
@@ -912,21 +1111,23 @@ class CarryGraphyApi:
         self,
         image_path_str: str,
         resolution_mode: str | None = None,
+        frame_index: int = 0,
     ) -> dict[str, Any]:
         if self._calibration_data is None:
             return {"ok": False, "error": "先にキャリブレーションを実行するか、既存データを読み込んでください。"}
         img_raw = image_path_str.strip()
         if not img_raw:
-            return {"ok": False, "error": "基準画像を選択してください。"}
+            return {"ok": False, "error": "基準画像または動画を選択してください。"}
         img_path = Path(img_raw)
         if not img_path.is_file():
-            return {"ok": False, "error": f"基準画像が見つかりません: {img_path}"}
-        if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
-            return {"ok": False, "error": f"対応していない画像形式です: {img_path.suffix}"}
+            return {"ok": False, "error": f"ファイルが見つかりません: {img_path}"}
+        if img_path.suffix.lower() not in IMAGE_EXTENSIONS and img_path.suffix.lower() not in VIDEO_EXTENSIONS:
+            return {"ok": False, "error": f"対応していないファイル形式です: {img_path.suffix}"}
 
-        image = read_image_color(img_path)
-        if image is None or image.size == 0:
-            return {"ok": False, "error": f"画像を読み込めませんでした: {img_path}"}
+        try:
+            image, media_meta = self._load_reference_media(img_path, frame_index=frame_index)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
         height, width = image.shape[:2]
         cal_w = int(self._calibration_data["width"])
@@ -974,6 +1175,8 @@ class CarryGraphyApi:
         out_h, out_w = undistorted.shape[:2]
 
         self._image_path = img_path
+        self._image_is_video = bool(media_meta["is_video"])
+        self._image_frame_index = int(media_meta["frame_index"])
         self._camera_matrix = camera_matrix
         self._undistort_camera_matrix = new_camera_matrix
         self._distortion = distortion
@@ -1085,6 +1288,8 @@ class CarryGraphyApi:
             height_m=height_m,
             calibration_rmse=float(cal_rmse) if isinstance(cal_rmse, (int, float, np.number)) else None,
         )
+        if self._image_is_video:
+            metadata["image_frame_index"] = int(self._image_frame_index)
         try:
             txt_path = save_homography(bundle_path, matrix, metadata)
         except OSError as exc:
@@ -1188,17 +1393,24 @@ class CarryGraphyApi:
         image_path_str: str,
         resolution_mode: str = "calibration",
         target_path_str: str = "",
+        frame_index: int = 0,
     ) -> dict[str, Any]:
         if self._calibration_data is None:
             return {"ok": False, "error": "先にキャリブレーションを実行するか、既存データを読み込んでください。"}
         img_raw = str(image_path_str or "").strip()
         if not img_raw:
-            return {"ok": False, "error": "基準画像を選択してください。"}
+            return {"ok": False, "error": "基準画像または動画を選択してください。"}
         img_path = Path(img_raw)
         if not img_path.is_file():
-            return {"ok": False, "error": f"基準画像が見つかりません: {img_path}"}
-        if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
-            return {"ok": False, "error": f"対応していない画像形式です: {img_path.suffix}"}
+            return {"ok": False, "error": f"ファイルが見つかりません: {img_path}"}
+        is_video = img_path.suffix.lower() in VIDEO_EXTENSIONS
+        if img_path.suffix.lower() not in IMAGE_EXTENSIONS and not is_video:
+            return {"ok": False, "error": f"対応していないファイル形式です: {img_path.suffix}"}
+
+        try:
+            image, media_meta = self._load_reference_media(img_path, frame_index=frame_index)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
         target_raw = str(target_path_str or "").strip()
         if not target_raw:
@@ -1214,7 +1426,11 @@ class CarryGraphyApi:
                     default_dir = str(cal_path.parent)
                 elif cal_path.is_dir():
                     default_dir = str(cal_path)
-            default_name = f"{img_path.stem}_undistorted.png"
+            default_name = (
+                f"{img_path.stem}_frame{media_meta['frame_index']}_undistorted.png"
+                if is_video
+                else f"{img_path.stem}_undistorted.png"
+            )
             picked = self.pick_file(
                 "save_undistorted", initial_dir=default_dir, default_name=default_name
             )
@@ -1225,10 +1441,6 @@ class CarryGraphyApi:
             target_raw = str(picked.get("path", ""))
         if not target_raw:
             return {"ok": True, "cancelled": True, "path": ""}
-
-        image = read_image_color(img_path)
-        if image is None or image.size == 0:
-            return {"ok": False, "error": f"画像を読み込めませんでした: {img_path}"}
 
         height, width = image.shape[:2]
         cal_w = int(self._calibration_data["width"])
@@ -1398,5 +1610,6 @@ class CarryGraphyApi:
 
     def shutdown(self) -> None:
         self.cancel_calibration()
+        self._video_session.close()
         self._colab_launcher.shutdown()
         self.image_server.stop()

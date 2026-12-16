@@ -36,7 +36,7 @@ from carry_graphy.core.homography import (
     warp_full_image_for_preview,
 )
 from carry_graphy.core.settings import SettingsStore
-from carry_graphy.web_ui.api_bridge import _derive_homography_output_dir
+from carry_graphy.web_ui.api_bridge import CarryGraphyApi, _derive_homography_output_dir
 
 
 class TestBoardGeneration(unittest.TestCase):
@@ -381,6 +381,54 @@ class TestCalibrationCpuAndMemory(unittest.TestCase):
         frame_1080p_bytes = 1920 * 1080 * 3
         cap_1080p = _compute_max_in_flight(8, frame_1080p_bytes, total_ram_bytes=16 * 1024**3)
         self.assertEqual(cap_1080p, 16)
+
+
+class TestHomographyVideoReference(unittest.TestCase):
+    def test_video_frame_preview_and_prepare(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video_path = Path(tmp) / "ref.avi"
+            writer = cv2.VideoWriter(
+                str(video_path),
+                cv2.VideoWriter_fourcc(*"MJPG"),
+                10.0,
+                (320, 240),
+            )
+            self.assertTrue(writer.isOpened())
+            try:
+                for idx in range(6):
+                    frame = np.full((240, 320, 3), idx * 40, dtype=np.uint8)
+                    writer.write(frame)
+            finally:
+                writer.release()
+
+            api = CarryGraphyApi()
+            try:
+                res0 = api.preview_reference_image(str(video_path), 0)
+                self.assertTrue(res0["ok"])
+                self.assertTrue(res0["is_video"])
+                self.assertEqual(res0["frame_index"], 0)
+                self.assertEqual(res0["frame_count"], 6)
+
+                res3 = api.preview_video_frame(str(video_path), 3)
+                self.assertTrue(res3["ok"])
+                self.assertEqual(res3["frame_index"], 3)
+
+                api._calibration_data = {
+                    "width": 320,
+                    "height": 240,
+                    "camera_matrix": [[300.0, 0.0, 159.5], [0.0, 300.0, 119.5], [0.0, 0.0, 1.0]],
+                    "distortion": [0.0, 0.0, 0.0, 0.0, 0.0],
+                }
+                prep = api.prepare_homography_image(str(video_path), None, 3)
+                self.assertTrue(prep["ok"])
+                self.assertEqual(prep["width"], 320)
+                self.assertEqual(prep["height"], 240)
+                assert api._undistorted_image is not None
+                mean_val = float(np.mean(api._undistorted_image))
+                self.assertGreater(mean_val, 95.0)
+                self.assertLess(mean_val, 145.0)
+            finally:
+                api.shutdown()
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ export interface BoardForm {
 
 export interface HomographyForm {
   image: string;
+  frame_index: number;
   width: string;
   height: string;
   output: string;
@@ -268,11 +269,34 @@ type PyWebViewApi = {
     grid?: string;
     count?: string;
   }>;
-  preview_reference_image: (image_path_str: string) => Promise<{
+  preview_reference_image: (
+    image_path_str: string,
+    frame_index?: number
+  ) => Promise<{
     ok: boolean;
     error?: string;
     width?: number;
     height?: number;
+    is_video?: boolean;
+    frame_index?: number;
+    frame_count?: number;
+    fps?: number;
+    duration_sec?: number;
+    preview_url?: string;
+  }>;
+  preview_video_frame: (
+    video_path_str: string,
+    frame_index?: number
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    width?: number;
+    height?: number;
+    is_video?: boolean;
+    frame_index?: number;
+    frame_count?: number;
+    fps?: number;
+    duration_sec?: number;
     preview_url?: string;
   }>;
   preview_video: (video_path_str: string) => Promise<{
@@ -314,7 +338,8 @@ type PyWebViewApi = {
   }>;
   prepare_homography_image: (
     image_path_str: string,
-    resolution_mode?: string | null
+    resolution_mode?: string | null,
+    frame_index?: number
   ) => Promise<{
     ok: boolean;
     error?: string;
@@ -341,7 +366,8 @@ type PyWebViewApi = {
   save_undistorted_image: (
     image_path_str: string,
     resolution_mode?: string,
-    target_path_str?: string
+    target_path_str?: string,
+    frame_index?: number
   ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
   apply_homography_to_image: (image_path_str: string) => Promise<{
     ok: boolean;
