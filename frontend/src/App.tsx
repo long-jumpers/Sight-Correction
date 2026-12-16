@@ -16,7 +16,7 @@ import { isValidNumericString } from "./components/NumericParamInput";
 import { ConflictModalInfo, OverwriteConflictModal } from "./components/OverwriteConflictModal";
 import { PhaseDef, PhaseHeader } from "./components/PhaseHeader";
 import { ToastContainer, ToastItem } from "./components/Toast";
-import { CalibrationPage, LogEntry } from "./pages/CalibrationPage";
+import { CalibrationPage, LogEntry, prefetchArucoSample } from "./pages/CalibrationPage";
 import { CompletionPage } from "./pages/CompletionPage";
 import { HomographyPage } from "./pages/HomographyPage";
 import { PointPage } from "./pages/PointPage";
@@ -148,6 +148,7 @@ export const App: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(1);
   const saveTimerRef = useRef<number | null>(null);
+  const hasSkippedInitialSaveRef = useRef(false);
   const calStartLockRef = useRef(false);
   const homographyImageRef = useRef(homography.image);
   homographyImageRef.current = homography.image;
@@ -186,14 +187,58 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    let raf1 = 0;
+    let raf2 = 0;
+    let rafReveal = 0;
+
+    // Wait until the pre-rendered shell (orbs + PhaseHeader + glass-panel) has painted on GPU
+    const shellPaintedPromise = new Promise<void>((resolve) => {
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          resolve();
+        });
+      });
+    });
+
     waitForApi()
-      .then((api) => api.get_initial_state())
-      .then((state) => {
-        if (!active) return;
+      .then(async (api) => {
+        const warmupPromise =
+          typeof api.wait_warmup === "function"
+            ? api.wait_warmup().catch(() => ({ ok: true }))
+            : Promise.resolve({ ok: true });
+        const fontsPromise =
+          document.fonts && document.fonts.ready
+            ? document.fonts.ready.catch(() => undefined)
+            : Promise.resolve();
+        const [state] = await Promise.all([
+          api.get_initial_state(),
+          warmupPromise,
+          fontsPromise,
+          shellPaintedPromise,
+        ]);
+        if (!active) return null;
         if (!state.ok) {
           setInitError(state.error || "初期設定の読み込みに失敗しました。");
-          return;
+          return null;
         }
+        const initialDict = state.calibration.dictionary || DEFAULT_CALIBRATION.dictionary;
+        const sample = await prefetchArucoSample(initialDict);
+        if (sample?.dataUrl) {
+          await new Promise<void>((resolve) => {
+            const img = new Image();
+            img.src = sample.dataUrl;
+            if (typeof img.decode === "function") {
+              img.decode().then(() => resolve(), () => resolve());
+            } else {
+              img.onload = () => resolve();
+              img.onerror = () => resolve();
+            }
+          });
+        }
+        return state;
+      })
+      .then((state) => {
+        if (!active || !state) return;
         const initialCalibration = sanitizeNumericFields(
           state.calibration,
           DEFAULT_CALIBRATION,
@@ -224,13 +269,18 @@ export const App: React.FC = () => {
         setResolutionChoice(state.resolution_choice);
         setLoupeEnabled(state.loupe_enabled);
         if (state.dictionaries?.length) setDictionaries(state.dictionaries);
-        setReady(true);
+        rafReveal = window.requestAnimationFrame(() => {
+          if (active) setReady(true);
+        });
       })
       .catch((err) => {
         if (active) setInitError(String(err));
       });
     return () => {
       active = false;
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      if (rafReveal) window.cancelAnimationFrame(rafReveal);
     };
   }, []);
 
@@ -358,6 +408,10 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!ready) return;
+    if (!hasSkippedInitialSaveRef.current) {
+      hasSkippedInitialSaveRef.current = true;
+      return;
+    }
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       const safeCalibration = sanitizeNumericFields(
@@ -483,39 +537,25 @@ export const App: React.FC = () => {
     );
   }
 
-  if (!ready) {
-    return (
-      <div className="h-screen flex items-center justify-center text-[13px] text-slate-700 font-medium">
-        読み込み中...
-      </div>
-    );
-  }
-
   const anyModalOpen = boardModalOpen || colabModalOpen || calConflict !== null;
-  const unlockedPhases = [
-    true,
-    calResult !== null,
-    preparedImage !== null,
-    completion !== null,
-  ];
-  const completedPhases = [
-    calResult !== null,
-    preparedImage !== null,
-    completion !== null,
-    completion !== null,
-  ];
+  const unlockedPhases = ready
+    ? [true, calResult !== null, preparedImage !== null, completion !== null]
+    : [true, false, false, false];
+  const completedPhases = ready
+    ? [calResult !== null, preparedImage !== null, completion !== null, completion !== null]
+    : [false, false, false, false];
 
   return (
     <div className="h-screen w-screen relative overflow-hidden flex flex-col">
-      {/* Fixed pastel light orbs for Glassmorphism depth */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden z-0">
+      {/* Fixed pastel light orbs for Glassmorphism depth (promoted to own GPU layer) */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden z-0 transform-gpu">
         <div className="absolute -top-24 -left-20 w-[440px] h-[440px] rounded-full bg-sky-300/45 blur-3xl" />
         <div className="absolute top-1/3 right-[-80px] w-[480px] h-[480px] rounded-full bg-indigo-300/40 blur-3xl" />
         <div className="absolute -bottom-28 left-1/3 w-[420px] h-[420px] rounded-full bg-pink-200/45 blur-3xl" />
       </div>
 
       <div className="app-main-surface relative z-10 flex-1 min-h-0 flex flex-col">
-        {verifyOpen ? (
+        {ready && verifyOpen ? (
           <VerificationPage
             state={verifyState}
             onChangeState={setVerifyState}
@@ -529,12 +569,26 @@ export const App: React.FC = () => {
               currentPhase={currentPhase}
               unlockedPhases={unlockedPhases}
               completedPhases={completedPhases}
-              onSelectPhase={setCurrentPhase}
-              onOpenVerifyPage={() => setVerifyOpen(true)}
-              onOpenBoardModal={() => setBoardModalOpen(true)}
+              onSelectPhase={(idx) => {
+                if (ready) setCurrentPhase(idx);
+              }}
+              onOpenVerifyPage={() => {
+                if (ready) setVerifyOpen(true);
+              }}
+              onOpenBoardModal={() => {
+                if (ready) setBoardModalOpen(true);
+              }}
             />
 
-            {currentPhase === 0 && (
+            {!ready ? (
+              <div className="flex-1 min-h-0 flex items-center justify-center">
+                <div className="glass-panel rounded-2xl px-6 py-3.5 text-[13px] font-medium text-slate-700">
+                  読み込み中...
+                </div>
+              </div>
+            ) : (
+              <>
+                {currentPhase === 0 && (
               <CalibrationPage
                 calibration={calibration}
                 fallbackCalibration={lastValidCalibration}
@@ -627,6 +681,8 @@ export const App: React.FC = () => {
                 onBackToSettings={() => setCurrentPhase(1)}
                 onReselectPoints={preparedImage ? () => setCurrentPhase(2) : undefined}
               />
+            )}
+              </>
             )}
           </>
         )}

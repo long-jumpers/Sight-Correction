@@ -11,45 +11,102 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import cv2
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
-from ..core.board import board_pixel_size, generate_board_image, parse_board_spec, save_board_image
-from ..core.calibration import ARUCO_DICTIONARIES, VIDEO_EXTENSIONS, build_worker_command, build_worker_config
-from ..core.calibration_io import (
-    CALIBRATION_FILE_EXTENSIONS,
-    evaluate_calibration_diagnostics,
-    load_calibration_file,
-    read_calibration_result,
-    resolve_calibration_output_plan,
-    write_calibration_summary,
+_ARUCO_DICTIONARIES = (
+    "DICT_4X4_50", "DICT_4X4_100", "DICT_5X5_50", "DICT_5X5_100",
+    "DICT_6X6_50", "DICT_6X6_100", "DICT_7X7_50", "DICT_7X7_100",
 )
-from ..core.homography import (
-    HOMOGRAPHY_FILE_EXTENSIONS,
-    IMAGE_EXTENSIONS,
-    align_to_calibration_resolution,
-    align_to_center_crop,
-    align_to_reference_resolution,
-    build_metadata,
-    compute_homography,
-    evaluate_homography_from_metadata,
-    format_matrix,
-    homography_bundle_path,
-    homography_output_paths,
-    homography_summary_txt_path,
-    load_homography_file,
-    load_homography_with_metadata,
-    parse_plane_size,
-    read_image_color,
-    resolve_homography_output_plan,
-    save_homography,
-    save_image_color,
-    warp_full_image_for_preview,
-    warp_full_image_with_scale,
-    warp_image_with_loaded_homography,
-)
+
+cv2: Any = None
+np: Any = None
+_HEAVY_IMPORTS_LOCK = threading.Lock()
+_HEAVY_IMPORTS_LOADED = False
+
+
+def _ensure_heavy_imports() -> None:
+    """Lazy-load OpenCV, NumPy, and core geometry modules so the GUI window opens quickly."""
+    global cv2, np, _HEAVY_IMPORTS_LOADED
+    if _HEAVY_IMPORTS_LOADED:
+        return
+    with _HEAVY_IMPORTS_LOCK:
+        if _HEAVY_IMPORTS_LOADED:
+            return
+        import cv2 as _cv2
+        import numpy as _np
+
+        from ..core.board import parse_board_spec as _parse_board_spec
+        from ..core.board import save_board_image as _save_board_image
+        from ..core.calibration import VIDEO_EXTENSIONS as _VIDEO_EXTENSIONS
+        from ..core.calibration import build_worker_command as _build_worker_command
+        from ..core.calibration import build_worker_config as _build_worker_config
+        from ..core.calibration_io import (
+            evaluate_calibration_diagnostics as _evaluate_calibration_diagnostics,
+            load_calibration_file as _load_calibration_file,
+            read_calibration_result as _read_calibration_result,
+            resolve_calibration_output_plan as _resolve_calibration_output_plan,
+            write_calibration_summary as _write_calibration_summary,
+        )
+        from ..core.homography import (
+            HOMOGRAPHY_FILE_EXTENSIONS as _HOMOGRAPHY_FILE_EXTENSIONS,
+            IMAGE_EXTENSIONS as _IMAGE_EXTENSIONS,
+            align_to_calibration_resolution as _align_to_calibration_resolution,
+            align_to_center_crop as _align_to_center_crop,
+            align_to_reference_resolution as _align_to_reference_resolution,
+            build_metadata as _build_metadata,
+            compute_homography as _compute_homography,
+            evaluate_homography_from_metadata as _evaluate_homography_from_metadata,
+            format_matrix as _format_matrix,
+            homography_bundle_path as _homography_bundle_path,
+            homography_output_paths as _homography_output_paths,
+            homography_summary_txt_path as _homography_summary_txt_path,
+            load_homography_with_metadata as _load_homography_with_metadata,
+            parse_plane_size as _parse_plane_size,
+            read_image_color as _read_image_color,
+            resolve_homography_output_plan as _resolve_homography_output_plan,
+            save_homography as _save_homography,
+            save_image_color as _save_image_color,
+            warp_full_image_with_scale as _warp_full_image_with_scale,
+            warp_image_with_loaded_homography as _warp_image_with_loaded_homography,
+        )
+
+        g = globals()
+        g["cv2"] = _cv2
+        g["np"] = _np
+        g["parse_board_spec"] = _parse_board_spec
+        g["save_board_image"] = _save_board_image
+        g["VIDEO_EXTENSIONS"] = _VIDEO_EXTENSIONS
+        g["build_worker_command"] = _build_worker_command
+        g["build_worker_config"] = _build_worker_config
+        g["evaluate_calibration_diagnostics"] = _evaluate_calibration_diagnostics
+        g["load_calibration_file"] = _load_calibration_file
+        g["read_calibration_result"] = _read_calibration_result
+        g["resolve_calibration_output_plan"] = _resolve_calibration_output_plan
+        g["write_calibration_summary"] = _write_calibration_summary
+        g["HOMOGRAPHY_FILE_EXTENSIONS"] = _HOMOGRAPHY_FILE_EXTENSIONS
+        g["IMAGE_EXTENSIONS"] = _IMAGE_EXTENSIONS
+        g["align_to_calibration_resolution"] = _align_to_calibration_resolution
+        g["align_to_center_crop"] = _align_to_center_crop
+        g["align_to_reference_resolution"] = _align_to_reference_resolution
+        g["build_metadata"] = _build_metadata
+        g["compute_homography"] = _compute_homography
+        g["evaluate_homography_from_metadata"] = _evaluate_homography_from_metadata
+        g["format_matrix"] = _format_matrix
+        g["homography_bundle_path"] = _homography_bundle_path
+        g["homography_output_paths"] = _homography_output_paths
+        g["homography_summary_txt_path"] = _homography_summary_txt_path
+        g["load_homography_with_metadata"] = _load_homography_with_metadata
+        g["parse_plane_size"] = _parse_plane_size
+        g["read_image_color"] = _read_image_color
+        g["resolve_homography_output_plan"] = _resolve_homography_output_plan
+        g["save_homography"] = _save_homography
+        g["save_image_color"] = _save_image_color
+        g["warp_full_image_with_scale"] = _warp_full_image_with_scale
+        g["warp_image_with_loaded_homography"] = _warp_image_with_loaded_homography
+        _HEAVY_IMPORTS_LOADED = True
 from ..core.settings import SettingsStore, get_section
 from ..paths import APP_DIR, DEFAULT_RESULTS_DIR
 from .colab_cli_launcher import SUPPORTED_RUNTIMES, ColabCliLauncher
@@ -180,6 +237,7 @@ class _VideoFrameSession:
         self._next_pos = 0
 
     def read_frame(self, video_path: Path, frame_index: int = 0) -> tuple[np.ndarray, dict[str, Any]]:
+        _ensure_heavy_imports()
         resolved = video_path.resolve()
         with self._lock:
             if self._path != resolved or self._cap is None or not self._cap.isOpened():
@@ -310,6 +368,17 @@ class CarryGraphyApi:
     def set_window(self, window: Any) -> None:
         self._window = window
 
+    def start_background_warmup(self) -> None:
+        threading.Thread(
+            target=_ensure_heavy_imports,
+            daemon=True,
+            name="CarryGraphyHeavyImportWarmup",
+        ).start()
+
+    def wait_warmup(self) -> dict[str, Any]:
+        _ensure_heavy_imports()
+        return {"ok": True}
+
     def _emit_event(self, event_name: str, detail: dict[str, Any]) -> None:
         win = self._window
         if win is None:
@@ -399,7 +468,7 @@ class CarryGraphyApi:
             "resolution_choice": str(saved.get("resolution_choice", "calibration")),
             "loupe_enabled": bool(saved.get("loupe_enabled", True)),
             "advanced_calibration_open": bool(saved.get("advanced_calibration_open", False)),
-            "dictionaries": list(ARUCO_DICTIONARIES),
+            "dictionaries": list(_ARUCO_DICTIONARIES),
             "directories": dict(self._directories),
         }
 
@@ -528,6 +597,7 @@ class CarryGraphyApi:
     # ------------------------------------------------------------------
 
     def generate_board(self, values: dict[str, Any]) -> dict[str, Any]:
+        _ensure_heavy_imports()
         try:
             spec = parse_board_spec({
                 "squares_x": str(values.get("squares_x", "")),
@@ -557,6 +627,7 @@ class CarryGraphyApi:
             return {"ok": False, "error": str(exc)}
 
     def get_aruco_sample(self, dictionary_name: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
         try:
             dict_id = getattr(cv2.aruco, dictionary_name, None)
             if dict_id is None:
@@ -592,6 +663,7 @@ class CarryGraphyApi:
         media_path: Path,
         frame_index: int = 0,
     ) -> tuple[np.ndarray, dict[str, Any]]:
+        _ensure_heavy_imports()
         suffix = media_path.suffix.lower()
         if suffix in IMAGE_EXTENSIONS:
             image = read_image_color(media_path)
@@ -653,6 +725,7 @@ class CarryGraphyApi:
         video_path_str: str,
         frame_index: int = 0,
     ) -> dict[str, Any]:
+        _ensure_heavy_imports()
         raw_path = str(video_path_str or "").strip()
         if not raw_path:
             return {"ok": False, "error": "動画パスが空です。"}
@@ -674,6 +747,7 @@ class CarryGraphyApi:
         }
 
     def preview_video(self, video_path_str: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
         raw_path = video_path_str.strip()
         if not raw_path:
             return {"ok": False, "error": "動画パスが空です。"}
@@ -771,6 +845,7 @@ class CarryGraphyApi:
     # ------------------------------------------------------------------
 
     def check_calibration_output_conflict(self, output_dir_str: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
         raw = str(output_dir_str or "").strip()
         if not raw:
             return {"ok": True, "has_conflict": False, "existing_files": [], "next_suffix": "_2", "next_files": []}
@@ -780,6 +855,7 @@ class CarryGraphyApi:
         return {"ok": True, **resolve_calibration_output_plan(out_dir)}
 
     def check_homography_output_conflict(self, output_dir_str: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
         raw = _normalize_homography_output_dir(str(output_dir_str or ""))
         if not raw:
             return {"ok": True, "has_conflict": False, "existing_files": [], "next_suffix": "_2", "next_files": []}
@@ -829,6 +905,7 @@ class CarryGraphyApi:
         self._emit_event("pywebview:calibration", {"type": "log", "line": f"保存先: {target_path}"})
 
     def start_calibration(self, values: dict[str, Any]) -> dict[str, Any]:
+        _ensure_heavy_imports()
         with self._lock:
             local_busy = self._calibration_process is not None and self._calibration_process.poll() is None
             colab_busy = self._colab_thread is not None and self._colab_thread.is_alive()
@@ -1086,6 +1163,7 @@ class CarryGraphyApi:
         return {"ok": True, "cancelled": True}
 
     def import_calibration(self, path_str: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
         path = Path(path_str.strip())
         if not path_str.strip():
             return {"ok": False, "error": "キャリブレーション結果ファイル（.npz / .npy）を選択してください。"}
@@ -1113,6 +1191,7 @@ class CarryGraphyApi:
         resolution_mode: str | None = None,
         frame_index: int = 0,
     ) -> dict[str, Any]:
+        _ensure_heavy_imports()
         if self._calibration_data is None:
             return {"ok": False, "error": "先にキャリブレーションを実行するか、既存データを読み込んでください。"}
         img_raw = image_path_str.strip()
@@ -1198,6 +1277,7 @@ class CarryGraphyApi:
         }
 
     def import_homography(self, path_str: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
         path = Path(path_str.strip())
         if not path_str.strip():
             return {"ok": False, "error": "ホモグラフィ行列ファイル（.npy / .npz）を選択してください。"}
@@ -1246,6 +1326,7 @@ class CarryGraphyApi:
         output_dir_str: str,
         conflict_mode: str = "overwrite",
     ) -> dict[str, Any]:
+        _ensure_heavy_imports()
         if (
             self._undistorted_image is None
             or self._image_path is None
@@ -1331,6 +1412,7 @@ class CarryGraphyApi:
         }
 
     def apply_homography_to_image(self, image_path_str: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
         if self._active_homography_matrix is None:
             return {"ok": False, "error": "適用するホモグラフィ行列が読み込まれていません。"}
         img_raw = str(image_path_str or "").strip()
@@ -1369,6 +1451,7 @@ class CarryGraphyApi:
         }
 
     def save_warped_image(self, target_path_str: str = "") -> dict[str, Any]:
+        _ensure_heavy_imports()
         if self._warped_image is None:
             return {"ok": False, "error": "保存可能な変換後プレビュー画像がありません。"}
         target_raw = target_path_str.strip()
@@ -1395,6 +1478,7 @@ class CarryGraphyApi:
         target_path_str: str = "",
         frame_index: int = 0,
     ) -> dict[str, Any]:
+        _ensure_heavy_imports()
         if self._calibration_data is None:
             return {"ok": False, "error": "先にキャリブレーションを実行するか、既存データを読み込んでください。"}
         img_raw = str(image_path_str or "").strip()
@@ -1485,6 +1569,7 @@ class CarryGraphyApi:
     # ------------------------------------------------------------------
 
     def verify_load_homography(self, path_str: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
         path = Path(path_str.strip())
         if not path_str.strip():
             return {"ok": False, "error": "統合ファイル（.npz / .npy）を選択してください。"}
@@ -1551,6 +1636,7 @@ class CarryGraphyApi:
             return {"ok": False, "error": str(exc)}
 
     def verify_apply_image(self, image_path_str: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
         if self._verify_matrix is None:
             return {"ok": False, "error": "先に統合ファイル（.npz / .npy）を読み込んでください。"}
         img_raw = str(image_path_str or "").strip()
@@ -1587,6 +1673,7 @@ class CarryGraphyApi:
         }
 
     def verify_save_warped_image(self, target_path_str: str = "") -> dict[str, Any]:
+        _ensure_heavy_imports()
         if self._verify_warped_image is None:
             return {"ok": False, "error": "保存可能な変換後画像がありません。"}
         target_raw = target_path_str.strip()

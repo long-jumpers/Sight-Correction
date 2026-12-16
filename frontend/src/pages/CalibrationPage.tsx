@@ -22,6 +22,37 @@ interface VideoPreviewInfo {
 
 const videoPreviewCache = new Map<string, VideoPreviewInfo>();
 
+export interface ArucoSampleInfo {
+  dataUrl: string;
+  grid: string;
+  count: string;
+}
+
+const arucoSampleCache = new Map<string, ArucoSampleInfo>();
+
+export async function prefetchArucoSample(dictionaryName: string): Promise<ArucoSampleInfo | null> {
+  const key = dictionaryName.trim();
+  if (!key) return null;
+  const cached = arucoSampleCache.get(key);
+  if (cached) return cached;
+  try {
+    const api = await waitForApi();
+    const res = await api.get_aruco_sample(key);
+    if (res.ok && res.data_url) {
+      const info: ArucoSampleInfo = {
+        dataUrl: res.data_url,
+        grid: res.grid || "",
+        count: res.count || "",
+      };
+      arucoSampleCache.set(key, info);
+      return info;
+    }
+  } catch {
+    // Ignore prefetch failure; component will retry if needed
+  }
+  return null;
+}
+
 export interface LogEntry {
   id: number;
   time: string;
@@ -81,7 +112,9 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
 }) => {
   const [videoDrag, setVideoDrag] = useState(false);
   const [importDrag, setImportDrag] = useState(false);
-  const [arucoSample, setArucoSample] = useState<{ dataUrl: string; grid: string; count: string } | null>(null);
+  const [arucoSample, setArucoSample] = useState<ArucoSampleInfo | null>(
+    () => arucoSampleCache.get(calibration.dictionary.trim()) ?? null
+  );
   const [videoPreview, setVideoPreview] = useState<VideoPreviewInfo | null>(
     () => videoPreviewCache.get(calibration.video.trim()) ?? null
   );
@@ -105,15 +138,20 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
   }, [lastLogId]);
 
   useEffect(() => {
+    const key = calibration.dictionary.trim();
+    const cached = arucoSampleCache.get(key);
+    if (cached) {
+      setArucoSample((prev) =>
+        prev && prev.dataUrl === cached.dataUrl ? prev : cached
+      );
+      return;
+    }
     let active = true;
-    waitForApi()
-      .then((api) => api.get_aruco_sample(calibration.dictionary))
-      .then((res) => {
-        if (active && res.ok && res.data_url) {
-          setArucoSample({ dataUrl: res.data_url, grid: res.grid || "", count: res.count || "" });
-        }
-      })
-      .catch(() => {});
+    void prefetchArucoSample(key).then((info) => {
+      if (active && info) {
+        setArucoSample(info);
+      }
+    });
     return () => {
       active = false;
     };

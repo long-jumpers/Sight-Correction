@@ -247,6 +247,7 @@ export interface CalibrationEvent {
 
 type PyWebViewApi = {
   get_initial_state: () => Promise<InitialStateResponse>;
+  wait_warmup: () => Promise<{ ok: boolean }>;
   save_settings: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   pick_file: (
     kind: string,

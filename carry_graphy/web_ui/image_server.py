@@ -5,11 +5,11 @@ from __future__ import annotations
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, Tuple
+from typing import TYPE_CHECKING, Dict, Tuple
 from urllib.parse import parse_qs, urlparse
 
-import cv2
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 
 class ImageServer:
@@ -66,6 +66,8 @@ class ImageServer:
         return self._port
 
     def set_image(self, name: str, bgr_image: np.ndarray, *, ext: str = ".png") -> str:
+        import cv2
+
         port = self.start()
         ok, encoded = cv2.imencode(ext, bgr_image)
         if not ok:

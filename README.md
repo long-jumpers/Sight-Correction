@@ -13,7 +13,7 @@ OS ごとに仮想環境を作成し、依存パッケージをインストー�
 ### Windows（PowerShell / コマンドプロンプト）
 
 Python インストール時に **「Add python.exe to PATH」** を有効にしてください（Windows 10 / 11 標準の WebView2 ランタイムを使用します）。  
-`start_gui.bat` をダブルクリックすると、仮想環境 `.venv` の作成・依存パッケージ導入から GUI 起動まで自動で行います。
+`start_gui.vbs` をダブルクリックすると、仮想環境 `.venv` の作成・依存パッケージ導入から GUI 起動まで自動で行います。
 
 手動でセットアップする場合は、プロジェクトフォルダーで以下を実行します。
 
@@ -35,7 +35,7 @@ python3 -m venv .venv
 
 ## 起動
 
-- **Windows（簡単起動）**: `start_gui.bat` をダブルクリック（コンソールを表示せず GUI のみ起動）
+- **Windows（簡単起動）**: `start_gui.vbs` をダブルクリック（コンソールを表示せず GUI のみ起動）
 - **Windows（コマンド実行・エラー確認用）**:
   ```powershell
   .\.venv\Scripts\python.exe integrated_app.py
@@ -121,7 +121,7 @@ pts_meter = cv2.perspectiveTransform(pts_undist, H)
 
 ## ファイル構成
 
-- `start_gui.bat`: Windows 用ワンクリック起動スクリプト（初回は `.venv` 作成と依存導入を自動実行）
+- `start_gui.vbs`: Windows 用ワンクリック起動スクリプト（コンソール非表示で起動・初回は `.venv` 作成と依存導入を自動実行）
 - `integrated_app.py`: エントリーポイント（PyWebView GUI 起動および `--calibration-worker` サブプロセス実行）
 - `requirements.txt`: ローカル実行用の依存パッケージ（`numpy`, `opencv-contrib-python`, `pywebview`, `requests`）
 - `carry_graphy/core/`: UI 非依存の計算・入出力コア

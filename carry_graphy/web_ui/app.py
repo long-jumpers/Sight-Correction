@@ -109,6 +109,7 @@ def main(*, dev_server: bool = False, debug: bool = False) -> None:
 
     window.events.closing += _on_closing
 
+    api.start_background_warmup()
     try:
         webview.start(
             debug=debug,
