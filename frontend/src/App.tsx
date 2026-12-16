@@ -44,6 +44,7 @@ const DEFAULT_CALIBRATION: CalibrationForm = {
   max_frames: "0",
   low_coverage: "0.40",
   k3_mode: "auto",
+  cpu_mode: "standard",
 };
 
 const DEFAULT_BOARD: BoardForm = { dpi: "300", output: "" };

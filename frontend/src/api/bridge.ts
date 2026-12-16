@@ -13,6 +13,7 @@ export interface CalibrationForm {
   max_frames: string;
   low_coverage: string;
   k3_mode: "auto" | "fixed";
+  cpu_mode: "eco" | "standard" | "max";
 }
 
 export interface BoardForm {

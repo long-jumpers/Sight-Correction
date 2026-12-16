@@ -7,13 +7,15 @@ so that the GUI stays responsive. Progress is reported on stderr as
 
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import os
 import sys
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +33,72 @@ ARUCO_DICTIONARIES = (
     "DICT_6X6_50", "DICT_6X6_100", "DICT_7X7_50", "DICT_7X7_100",
 )
 VIDEO_EXTENSIONS = (".mp4", ".avi", ".mov", ".mkv", ".m4v")
+CPU_MODES = ("eco", "standard", "max")
+_MAX_WORKER_CAP = 32
+
+
+def resolve_calibration_worker_count(
+    cpu_mode: str = "standard",
+    logical_cpus: int | None = None,
+) -> int:
+    """Resolve worker thread count for the given CPU mode ('eco', 'standard', 'max')."""
+    total = max(1, int(logical_cpus) if logical_cpus is not None else (os.cpu_count() or 1))
+    mode = str(cpu_mode or "standard").strip().lower()
+    if mode == "eco":
+        count = round(total * 0.25)
+    elif mode == "max":
+        count = total
+    else:
+        count = round(total * 0.65)
+    return min(max(1, int(count)), _MAX_WORKER_CAP)
+
+
+def _get_total_ram_bytes() -> int | None:
+    """Return total physical RAM in bytes using OS standard APIs, or None if unavailable."""
+    try:
+        if sys.platform == "win32":
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return int(stat.ullTotalPhys)
+        elif hasattr(os, "sysconf"):
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            phys_pages = os.sysconf("SC_PHYS_PAGES")
+            if page_size > 0 and phys_pages > 0:
+                return int(page_size) * int(phys_pages)
+    except Exception:
+        return None
+    return None
+
+
+def _compute_max_in_flight(
+    worker_count: int,
+    frame_nbytes: int,
+    total_ram_bytes: int | None = None,
+) -> int:
+    """Bound concurrent decoded/in-flight frames based on RAM budget and frame byte size."""
+    min_cap = 2
+    max_cap = max(min_cap, worker_count * 2)
+    if total_ram_bytes is None or total_ram_bytes <= 0:
+        budget = 256 * 1024 * 1024
+    else:
+        budget = min(512 * 1024 * 1024, max(128 * 1024 * 1024, int(total_ram_bytes * 0.03)))
+    frame_bytes = max(1, int(frame_nbytes))
+    by_ram = max(1, budget // frame_bytes)
+    return max(min_cap, min(max_cap, by_ram))
 
 
 class CalibrationCancelledError(BaseException):
@@ -271,11 +339,12 @@ def _calibration_collect_candidates(
     boundary_fraction: float,
     progress_callback: CalibrationProgressCallback | None,
     cancel_event: threading.Event | None = None,
+    cpu_mode: str = "standard",
 ) -> tuple[list[_CalibrationCandidate], tuple[int, int]]:
     cap = _open_video_capture(video_path)
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     scan_total = min(frame_count, limit) if frame_count > 0 and limit > 0 else (limit or frame_count)
-    worker_count = min(max(1, os.cpu_count() or 1), 8)
+    worker_count = resolve_calibration_worker_count(cpu_mode)
     can_parallel = (
         worker_count > 1
         and (scan_total <= 0 or scan_total >= 16)
@@ -364,47 +433,131 @@ def _calibration_collect_candidates(
             indeterminate=scan_total <= 0,
             phase=0.0 if scan_total > 0 else None,
         )
+        total_ram_bytes = _get_total_ram_bytes()
+        cond = threading.Condition()
+        decoded_queue: deque[tuple[int, np.ndarray]] = deque()
+        active_futures: set[Future[tuple[_CalibrationCandidate | None, tuple[int, int]]]] = set()
+        completed_futures: deque[Future[tuple[_CalibrationCandidate | None, tuple[int, int]]]] = deque()
+        decode_stop = threading.Event()
+        decode_done = False
+        decode_error: BaseException | None = None
+        grabbed_count = 0
         max_in_flight = worker_count * 2
-        pending: set[Future[tuple[_CalibrationCandidate | None, tuple[int, int]]]] = set()
-        try:
-            with ThreadPoolExecutor(max_workers=worker_count) as executor:
-                while limit <= 0 or frame_index < limit:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise CalibrationCancelledError("キャリブレーション解析が中断されました。")
+        ram_calibrated = False
+
+        def _on_future_done(fut: Future[tuple[_CalibrationCandidate | None, tuple[int, int]]]) -> None:
+            with cond:
+                active_futures.discard(fut)
+                completed_futures.append(fut)
+                cond.notify_all()
+
+        def _decode_worker() -> None:
+            nonlocal decode_done, decode_error, grabbed_count, max_in_flight, ram_calibrated
+            local_idx = 0
+            try:
+                while limit <= 0 or local_idx < limit:
+                    if decode_stop.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                        break
                     if not cap.grab():
                         break
-                    current = frame_index
-                    frame_index += 1
+                    current = local_idx
+                    local_idx += 1
                     if current % stride == 0:
                         ok, frame = cap.retrieve()
                         if not ok or frame is None:
                             break
-                        while len(pending) >= max_in_flight:
-                            if cancel_event is not None and cancel_event.is_set():
-                                raise CalibrationCancelledError("キャリブレーション解析が中断されました。")
-                            done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                            for fut in done:
-                                cand, f_size = fut.result()
-                                image_size = f_size
-                                if cand is not None:
-                                    candidates.append(cand)
-                        pending.add(executor.submit(_eval_task, frame, current))
-                    _emit_scan_progress(frame_index)
+                        with cond:
+                            if not ram_calibrated:
+                                max_in_flight = _compute_max_in_flight(
+                                    worker_count, int(frame.nbytes), total_ram_bytes
+                                )
+                                ram_calibrated = True
+                            while (
+                                len(decoded_queue) + len(active_futures) >= max_in_flight
+                                and not decode_stop.is_set()
+                                and (cancel_event is None or not cancel_event.is_set())
+                            ):
+                                cond.wait(timeout=0.1)
+                            if decode_stop.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                                break
+                            decoded_queue.append((current, frame))
+                            grabbed_count = local_idx
+                            cond.notify_all()
+                    else:
+                        with cond:
+                            grabbed_count = local_idx
+                            cond.notify_all()
+            except BaseException as exc:
+                with cond:
+                    decode_error = exc
+                    cond.notify_all()
+            finally:
+                with cond:
+                    grabbed_count = local_idx
+                    decode_done = True
+                    cond.notify_all()
 
-                while pending:
+        decoder_thread = threading.Thread(target=_decode_worker, daemon=True, name="CalibrationVideoDecoder")
+        decoder_thread.start()
+        try:
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                while True:
                     if cancel_event is not None and cancel_event.is_set():
                         raise CalibrationCancelledError("キャリブレーション解析が中断されました。")
-                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                    for fut in done:
+                    with cond:
+                        while (
+                            not decoded_queue
+                            and not completed_futures
+                            and decode_error is None
+                            and not (decode_done and not active_futures)
+                        ):
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise CalibrationCancelledError("キャリブレーション解析が中断されました。")
+                            cond.wait(timeout=0.1)
+                        batch_decode = list(decoded_queue)
+                        decoded_queue.clear()
+                        batch_done = list(completed_futures)
+                        completed_futures.clear()
+                        err = decode_error
+                        current_grabbed = grabbed_count
+                        done_all = (
+                            decode_done
+                            and not active_futures
+                            and not decoded_queue
+                            and not completed_futures
+                        )
+
+                    if err is not None:
+                        raise err
+
+                    for frame_idx, frame_data in batch_decode:
+                        with cond:
+                            fut = executor.submit(_eval_task, frame_data, frame_idx)
+                            active_futures.add(fut)
+                        fut.add_done_callback(_on_future_done)
+
+                    for fut in batch_done:
                         cand, f_size = fut.result()
                         image_size = f_size
                         if cand is not None:
                             candidates.append(cand)
-        except CalibrationCancelledError:
-            for fut in pending:
-                fut.cancel()
+
+                    frame_index = current_grabbed
+                    _emit_scan_progress(current_grabbed)
+                    if done_all:
+                        break
+        except BaseException:
+            decode_stop.set()
+            with cond:
+                for fut in list(active_futures):
+                    fut.cancel()
+                cond.notify_all()
             raise
         finally:
+            decode_stop.set()
+            with cond:
+                cond.notify_all()
+            decoder_thread.join(timeout=5.0)
             cap.release()
             cv2.setNumThreads(prev_threads)
             if has_ocl:
@@ -585,6 +738,7 @@ def run_calibration(
         boundary_fraction=0.15,
         progress_callback=progress_callback,
         cancel_event=cancel_event,
+        cpu_mode=str(config.get("cpu_mode", "standard")),
     )
     _emit_calibration_progress(
         progress_callback, "select", 90.0,
@@ -760,6 +914,9 @@ def build_worker_config(values: dict[str, str]) -> dict[str, object]:
     k3_mode = str(values.get("k3_mode", "auto")).strip().lower()
     if k3_mode not in {"auto", "fixed"}:
         k3_mode = "auto"
+    cpu_mode = str(values.get("cpu_mode", "standard")).strip().lower()
+    if cpu_mode not in CPU_MODES:
+        cpu_mode = "standard"
     return {
         "video": str(video.resolve()),
         "output": str(output.resolve()),
@@ -776,6 +933,7 @@ def build_worker_config(values: dict[str, str]) -> dict[str, object]:
         "max_frames": integer_values["max_frames"],
         "low_coverage": low_coverage,
         "k3_mode": k3_mode,
+        "cpu_mode": cpu_mode,
     }
 
 

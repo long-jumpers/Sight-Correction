@@ -209,6 +209,7 @@ class CarryGraphyApi:
             "max_frames": "0",
             "low_coverage": "0.40",
             "k3_mode": "auto",
+            "cpu_mode": "standard",
         }
         board_defaults = {
             "dpi": "300",
@@ -655,6 +656,12 @@ class CarryGraphyApi:
         npz_filename = f"calibration{suffix}.npz"
         summary_filename = f"calibration_summary{suffix}.txt"
 
+        exec_mode = str(values.get("exec_mode", "local")).strip()
+        effective_cpu_mode = (
+            "max"
+            if exec_mode in {"colab_ssh", "colab_notebook"}
+            else str(values.get("cpu_mode", "standard"))
+        )
         try:
             config = build_worker_config({
                 "video": str(video_path),
@@ -672,11 +679,10 @@ class CarryGraphyApi:
                 "max_frames": int(str(values.get("max_frames", "0"))),
                 "low_coverage": float(str(values.get("low_coverage", "0.40"))),
                 "k3_mode": str(values.get("k3_mode", "auto")),
+                "cpu_mode": effective_cpu_mode,
             })
         except ValueError as exc:
             return {"ok": False, "error": f"設定値の形式が正しくありません: {exc}"}
-
-        exec_mode = str(values.get("exec_mode", "local")).strip()
 
         if exec_mode in {"colab_ssh", "colab_notebook"}:
             def _colab_worker() -> None:

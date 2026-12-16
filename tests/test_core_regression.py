@@ -14,7 +14,9 @@ import numpy as np
 from carry_graphy.core.board import BoardSpec, generate_board_image, save_board_image
 from carry_graphy.core.calibration import (
     CalibrationCancelledError,
+    _compute_max_in_flight,
     build_worker_config,
+    resolve_calibration_worker_count,
     run_calibration,
 )
 from carry_graphy.core.calibration_io import (
@@ -347,6 +349,38 @@ class TestSettingsAtomicSave(unittest.TestCase):
             self.assertTrue(loaded["loupe_enabled"])
             tmp_files = list(Path(tmp).glob("*.tmp"))
             self.assertEqual(tmp_files, [])
+
+
+class TestCalibrationCpuAndMemory(unittest.TestCase):
+    def test_resolve_worker_count_modes_and_cap(self) -> None:
+        self.assertEqual(resolve_calibration_worker_count("eco", logical_cpus=8), 2)
+        self.assertEqual(resolve_calibration_worker_count("standard", logical_cpus=8), 5)
+        self.assertEqual(resolve_calibration_worker_count("max", logical_cpus=8), 8)
+
+        self.assertEqual(resolve_calibration_worker_count("eco", logical_cpus=24), 6)
+        self.assertEqual(resolve_calibration_worker_count("standard", logical_cpus=24), 16)
+        self.assertEqual(resolve_calibration_worker_count("max", logical_cpus=24), 24)
+
+        self.assertEqual(resolve_calibration_worker_count("max", logical_cpus=64), 32)
+        self.assertEqual(resolve_calibration_worker_count("unknown", logical_cpus=8), 5)
+        self.assertEqual(resolve_calibration_worker_count("eco", logical_cpus=1), 1)
+
+    def test_compute_max_in_flight_respects_ram_budget(self) -> None:
+        frame_4k_bytes = 3840 * 2160 * 3  # ~24.9 MB
+        # 8 GB RAM -> 3% ~ 245 MB -> ~9 frames (capped below 24*2=48)
+        cap_8gb = _compute_max_in_flight(24, frame_4k_bytes, total_ram_bytes=8 * 1024**3)
+        self.assertGreaterEqual(cap_8gb, 2)
+        self.assertLessEqual(cap_8gb, 12)
+
+        # 32 GB RAM -> budget capped at 512 MB -> ~20 frames
+        cap_32gb = _compute_max_in_flight(24, frame_4k_bytes, total_ram_bytes=32 * 1024**3)
+        self.assertGreater(cap_32gb, cap_8gb)
+        self.assertLessEqual(cap_32gb, 24)
+
+        # 1080p frames with 8 workers -> bounded at worker_count * 2 = 16
+        frame_1080p_bytes = 1920 * 1080 * 3
+        cap_1080p = _compute_max_in_flight(8, frame_1080p_bytes, total_ram_bytes=16 * 1024**3)
+        self.assertEqual(cap_1080p, 16)
 
 
 if __name__ == "__main__":

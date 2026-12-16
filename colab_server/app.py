@@ -205,6 +205,7 @@ def create_app(
         cfg = dict(req.config)
         cfg["video"] = str(video_path)
         cfg["output"] = str(out_dir)
+        cfg["cpu_mode"] = "max"
 
         record = _JobRecord(job_id=job_id, video_path=video_path, output_dir=out_dir, config=cfg)
         with jobs_lock:

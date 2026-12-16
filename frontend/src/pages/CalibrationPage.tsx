@@ -732,29 +732,43 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <SegmentedSwitch
               size="sm"
-              disabled={busy}
-              value={isColab ? "colab" : "local"}
-              onChange={(val) =>
-                onChangeColab({ mode: val === "local" ? "local" : lastColabSubModeRef.current })
-              }
+              disabled={busy || isColab}
+              value={calibration.cpu_mode || "standard"}
+              onChange={(val) => onChangeCalibration({ cpu_mode: val })}
               options={[
-                { value: "local", label: "ローカル" },
-                { value: "colab", label: "Colab" },
+                { value: "eco", label: "省電力" },
+                { value: "standard", label: "標準" },
+                { value: "max", label: "最大" },
               ]}
             />
 
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onOpenColabSettings}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-subtle hover:bg-white/80 text-[12px] font-semibold text-slate-700"
-            >
-              <Settings2 className="w-3.5 h-3.5 text-blue-600" />
-              Colab設定
-              <span className="text-[10px] font-mono text-slate-500">
-                ({colab.mode === "colab_notebook" ? "NB" : colab.runtime})
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 ml-auto">
+              <SegmentedSwitch
+                size="sm"
+                disabled={busy}
+                value={isColab ? "colab" : "local"}
+                onChange={(val) =>
+                  onChangeColab({ mode: val === "local" ? "local" : lastColabSubModeRef.current })
+                }
+                options={[
+                  { value: "local", label: "ローカル" },
+                  { value: "colab", label: "Colab" },
+                ]}
+              />
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onOpenColabSettings}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-subtle hover:bg-white/80 text-[12px] font-semibold text-slate-700"
+              >
+                <Settings2 className="w-3.5 h-3.5 text-blue-600" />
+                Colab設定
+                <span className="text-[10px] font-mono text-slate-500">
+                  ({colab.mode === "colab_notebook" ? "NB" : colab.runtime})
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
