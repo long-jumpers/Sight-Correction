@@ -769,6 +769,11 @@ class CarryGraphyApi:
                     encoding="utf-8",
                     errors="replace",
                     bufsize=1,
+                    creationflags=(
+                        getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                        if sys.platform.startswith("win")
+                        else 0
+                    ),
                 )
                 with self._lock:
                     self._calibration_process = proc
@@ -847,21 +852,38 @@ class CarryGraphyApi:
             if proc is None or proc.poll() is not None:
                 return {"ok": True, "cancelled": colab_active}
             self._calibration_cancelled = True
-        try:
-            if sys.platform.startswith("win") and proc.pid:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    capture_output=True,
-                    timeout=5,
-                )
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=1.5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-        except Exception:
-            pass
+
+        def _terminate_proc() -> None:
+            no_window = (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                if sys.platform.startswith("win")
+                else 0
+            )
+            try:
+                if sys.platform.startswith("win"):
+                    if proc.poll() is None:
+                        proc.kill()
+                    try:
+                        proc.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        if proc.pid:
+                            subprocess.run(
+                                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                                capture_output=True,
+                                timeout=5,
+                                creationflags=no_window,
+                            )
+                else:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=1.0)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+            except Exception:
+                pass
+
+        threading.Thread(target=_terminate_proc, daemon=True, name="CalibrationCancelRunner").start()
         return {"ok": True, "cancelled": True}
 
     def import_calibration(self, path_str: str) -> dict[str, Any]:
