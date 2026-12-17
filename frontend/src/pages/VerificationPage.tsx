@@ -1,17 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   BarChart3,
   Camera,
   Check,
+  ChevronRight,
   Copy,
   Download,
   FileArchive,
+  Film,
   FolderOpen,
   Image as ImageIcon,
   Ruler,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -22,12 +25,22 @@ import {
 } from "../api/bridge";
 import { MeasureCanvas, MeasureSegment, MeasureSelection } from "../components/MeasureCanvas";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
+import { VideoFramePickerModal } from "../components/VideoFramePickerModal";
 import { useModalPresence } from "../hooks/useModalPresence";
 import { clearDecodedImageSlot } from "../utils/decodedImageCache";
+
+export interface VerifyMediaMeta {
+  isVideo: boolean;
+  frameCount: number;
+  fps: number;
+  durationSec: number;
+}
 
 export interface VerifyPageState {
   bundlePath: string;
   imagePath: string;
+  frameIndex: number;
+  mediaMeta: VerifyMediaMeta | null;
   data: VerifyHomographyData | null;
   warpedUrl: string;
   warpedScale: {
@@ -48,6 +61,20 @@ interface VerificationPageProps {
 
 const BUNDLE_EXTS = [".npz", ".npy"];
 const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"];
+const VIDEO_EXTS = [".mp4", ".avi", ".mov", ".mkv", ".m4v"];
+const ALL_MEDIA_EXTS = [...IMAGE_EXTS, ...VIDEO_EXTS];
+
+function isVideoFilePath(path: string): boolean {
+  const low = path.trim().toLowerCase();
+  return VIDEO_EXTS.some((ext) => low.endsWith(ext));
+}
+
+function getFileBaseName(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return "";
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed;
+}
 
 const DIAG_BADGE_STYLES: Record<DiagnosticStatus, string> = {
   good: "bg-emerald-500/15 text-emerald-800 border-emerald-500/30",
@@ -94,6 +121,11 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   const [applyingImg, setApplyingImg] = useState(false);
   const [savingImg, setSavingImg] = useState(false);
   const [dragOverCanvas, setDragOverCanvas] = useState(false);
+  const [dragOverDataModal, setDragOverDataModal] = useState(false);
+  const [framePickerOpen, setFramePickerOpen] = useState(false);
+  const [dataModalPhase, setDataModalPhase] = useState<"closed" | "opening" | "open" | "closing">(
+    "closed"
+  );
   const [diagModal, setDiagModal] = useState<"none" | "homography" | "calibration">("none");
   const lastDiagModalRef = useRef<"homography" | "calibration">("homography");
   if (diagModal !== "none") {
@@ -114,8 +146,117 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   const nextSegmentIdRef = useRef(1);
   const zoomCommandRef = useRef<((factor: number | "fit") => void) | null>(null);
   const itemRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const dataTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const dataModalRef = useRef<HTMLDivElement | null>(null);
+  const morphSourceRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
+    null
+  );
+  const closeTimerRef = useRef<number | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  const openDataModal = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    const triggerEl = dataTriggerRef.current;
+    if (triggerEl) {
+      const r = triggerEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        morphSourceRectRef.current = {
+          left: r.left,
+          top: r.top,
+          width: r.width,
+          height: r.height,
+        };
+      }
+    }
+    setDataModalPhase("opening");
+  }, []);
+
+  const closeDataModal = useCallback(() => {
+    if (dataModalPhase === "closed" || dataModalPhase === "closing") return;
+    setDragOverDataModal(false);
+    const modalEl = dataModalRef.current;
+    const dockEl = dockRef.current;
+    const saved = morphSourceRectRef.current;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+    if (!modalEl || !saved || reducedMotion) {
+      setDataModalPhase("closed");
+      return;
+    }
+
+    const dockRect = dockEl ? dockEl.getBoundingClientRect() : null;
+    const targetLeft = dockRect ? dockRect.left : saved.left;
+    const targetTop = dockRect ? dockRect.top : saved.top;
+    const targetWidth = dockRect ? dockRect.width : saved.width;
+    const targetHeight = saved.height;
+
+    const cur = modalEl.getBoundingClientRect();
+    const dx = targetLeft + targetWidth / 2 - (cur.left + cur.width / 2);
+    const dy = targetTop + targetHeight / 2 - (cur.top + cur.height / 2);
+    const sx = Math.max(0.1, targetWidth / Math.max(1, cur.width));
+    const sy = Math.max(0.1, targetHeight / Math.max(1, cur.height));
+
+    modalEl.style.transition =
+      "transform 320ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 320ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease 140ms";
+    modalEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+    modalEl.style.borderRadius = `${Math.round(16 / Math.min(sx, sy))}px`;
+
+    setDataModalPhase("closing");
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setDataModalPhase("closed");
+    }, 320);
+  }, [dataModalPhase]);
+
+  useLayoutEffect(() => {
+    if (dataModalPhase !== "opening") return;
+    const modalEl = dataModalRef.current;
+    const src = morphSourceRectRef.current;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+    if (!modalEl || !src || reducedMotion) {
+      setDataModalPhase("open");
+      return;
+    }
+
+    const dst = modalEl.getBoundingClientRect();
+    const dx = src.left + src.width / 2 - (dst.left + dst.width / 2);
+    const dy = src.top + src.height / 2 - (dst.top + dst.height / 2);
+    const sx = Math.max(0.1, src.width / Math.max(1, dst.width));
+    const sy = Math.max(0.1, src.height / Math.max(1, dst.height));
+
+    modalEl.style.transition = "none";
+    modalEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+    modalEl.style.borderRadius = `${Math.round(16 / Math.min(sx, sy))}px`;
+    void modalEl.offsetWidth;
+
+    const raf = window.requestAnimationFrame(() => {
+      modalEl.style.transition =
+        "transform 360ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 360ms ease";
+      modalEl.style.transform = "translate3d(0px, 0px, 0) scale(1, 1)";
+      modalEl.style.borderRadius = "16px";
+      setDataModalPhase("open");
+    });
+
+    return () => window.cancelAnimationFrame(raf);
+  }, [dataModalPhase]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleZoomLabelChange = useCallback((label: string) => {
     setZoomLabel(label);
@@ -130,33 +271,57 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   }, [selected?.segmentId]);
 
   const applyImage = useCallback(
-    async (rawPath: string) => {
+    async (rawPath: string, frameIndex = 0, options?: { preserveSegments?: boolean }) => {
       const trimmed = rawPath.trim();
       if (!trimmed) return;
+      const safeFrame = Math.max(0, Math.round(Number.isFinite(frameIndex) ? frameIndex : 0));
       if (!stateRef.current.data) {
-        onChangeState((prev) => ({ ...prev, imagePath: trimmed }));
+        onChangeState((prev) => ({
+          ...prev,
+          imagePath: trimmed,
+          frameIndex: safeFrame,
+          mediaMeta: null,
+        }));
         onNotify("先に統合ファイル（.npz / .npy）を読み込んでください", "info");
         return;
       }
       setApplyingImg(true);
       try {
         const api = await waitForApi();
-        const res = await api.verify_apply_image(trimmed);
+        const res = await api.verify_apply_image(trimmed, safeFrame);
         if (!res.ok || !res.warped_preview_url || !res.warped_scale) {
           onNotify(res.error || "変換画像の生成に失敗しました。", "warning");
           return;
         }
-        setDraftStart(null);
-        setSelected(null);
+        const preserveSegments = Boolean(options?.preserveSegments);
+        if (!preserveSegments) {
+          setDraftStart(null);
+          setSelected(null);
+        }
+        const actualFrame = typeof res.frame_index === "number" ? res.frame_index : safeFrame;
+        const isVideo = Boolean(res.is_video);
         clearDecodedImageSlot("/img/verify_warped");
         onChangeState((prev) => ({
           ...prev,
           imagePath: trimmed,
+          frameIndex: actualFrame,
+          mediaMeta: {
+            isVideo,
+            frameCount: typeof res.frame_count === "number" ? res.frame_count : 1,
+            fps: typeof res.fps === "number" ? res.fps : 0,
+            durationSec: typeof res.duration_sec === "number" ? res.duration_sec : 0,
+          },
           warpedUrl: res.warped_preview_url || "",
           warpedScale: res.warped_scale || null,
-          segments: [],
+          segments: preserveSegments ? prev.segments : [],
         }));
-        onNotify("確認用画像を変換しました", "success");
+        if (preserveSegments && isVideo) {
+          onNotify(`フレーム #${actualFrame} を適用しました`, "success");
+        } else if (isVideo) {
+          onNotify(`確認用動画（フレーム #${actualFrame}）を変換しました`, "success");
+        } else {
+          onNotify("確認用画像を変換しました", "success");
+        }
       } finally {
         setApplyingImg(false);
       }
@@ -198,13 +363,23 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
         onNotify("統合ファイルを読み込みました", "success");
 
         const existingImg = stateRef.current.imagePath.trim();
+        const existingFrame = stateRef.current.frameIndex || 0;
         if (existingImg) {
           setApplyingImg(true);
           try {
-            const imgRes = await api.verify_apply_image(existingImg);
+            const imgRes = await api.verify_apply_image(existingImg, existingFrame);
             if (imgRes.ok && imgRes.warped_preview_url && imgRes.warped_scale) {
+              const actualFrame =
+                typeof imgRes.frame_index === "number" ? imgRes.frame_index : existingFrame;
               onChangeState((prev) => ({
                 ...prev,
+                frameIndex: actualFrame,
+                mediaMeta: {
+                  isVideo: Boolean(imgRes.is_video),
+                  frameCount: typeof imgRes.frame_count === "number" ? imgRes.frame_count : 1,
+                  fps: typeof imgRes.fps === "number" ? imgRes.fps : 0,
+                  durationSec: typeof imgRes.duration_sec === "number" ? imgRes.duration_sec : 0,
+                },
                 warpedUrl: imgRes.warped_preview_url || "",
                 warpedScale: imgRes.warped_scale || null,
                 segments: [],
@@ -222,7 +397,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   );
 
   useEffect(() => {
-    if (diagModal !== "none") return;
+    if (diagModal !== "none" || framePickerOpen) return;
     return subscribeFileDrops((paths) => {
       for (const p of paths) {
         const low = p.toLowerCase();
@@ -230,13 +405,13 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
           void loadBundle(p);
           return;
         }
-        if (IMAGE_EXTS.some((ext) => low.endsWith(ext))) {
-          void applyImage(p);
+        if (ALL_MEDIA_EXTS.some((ext) => low.endsWith(ext))) {
+          void applyImage(p, 0);
           return;
         }
       }
     });
-  }, [diagModal, loadBundle, applyImage]);
+  }, [diagModal, framePickerOpen, loadBundle, applyImage]);
 
   const handlePickBundle = async () => {
     const api = await waitForApi();
@@ -250,7 +425,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
     const api = await waitForApi();
     const res = await api.pick_file("image", state.imagePath);
     if (res.ok && !res.cancelled && res.path) {
-      await applyImage(res.path);
+      await applyImage(res.path, 0);
     }
   };
 
@@ -328,14 +503,19 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (framePickerOpen) {
+          return;
+        }
         if (diagModal !== "none") {
           setDiagModal("none");
+        } else if (dataModalPhase !== "closed") {
+          closeDataModal();
         } else if (draftStart !== null) {
           setDraftStart(null);
         }
         return;
       }
-      if (diagModal !== "none") return;
+      if (diagModal !== "none" || dataModalPhase !== "closed" || framePickerOpen) return;
       if (e.key === "Delete" || e.key === "Backspace") {
         const active = document.activeElement;
         if (
@@ -358,7 +538,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [diagModal, draftStart, selected, handleDeleteSegment]);
+  }, [diagModal, dataModalPhase, framePickerOpen, closeDataModal, draftStart, selected, handleDeleteSegment]);
 
   const handleCopyRecords = async () => {
     if (state.segments.length === 0 || !state.warpedScale) return;
@@ -403,6 +583,12 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
 
   const canMeasure = Boolean(state.warpedUrl && state.warpedScale && state.warpedScale.mm_per_px > 0);
   const diag = state.data?.diagnostics;
+  const isVideoMedia = Boolean(state.mediaMeta?.isVideo || isVideoFilePath(state.imagePath));
+  const currentFrameIndex = Math.max(0, Math.round(Number(state.frameIndex) || 0));
+  const bundleName = getFileBaseName(state.bundlePath);
+  const mediaName = getFileBaseName(state.imagePath);
+  const dataSlotCollapsed = dataModalPhase === "opening" || dataModalPhase === "open";
+  const dataTriggerHidden = dataModalPhase !== "closed";
 
   return (
     <div className="flex-1 min-h-0 px-5 pb-4 pt-3 flex flex-col gap-3">
@@ -434,6 +620,24 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
               )}
             </div>
           </div>
+          {isVideoMedia && (
+            <button
+              type="button"
+              disabled={applyingImg}
+              onClick={() => setFramePickerOpen(true)}
+              title="動画から切り取るフレームを選択"
+              className="btn-compact inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/85 shrink-0 disabled:opacity-45"
+            >
+              <Film className="w-3.5 h-3.5 text-blue-600" />
+              <span>フレーム選択</span>
+              <span className="text-[11px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-700 tabular-nums">
+                #{currentFrameIndex}
+                {state.mediaMeta && state.mediaMeta.frameCount > 0
+                  ? ` / ${state.mediaMeta.frameCount - 1}`
+                  : ""}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -518,8 +722,8 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
             const low = f.path.toLowerCase();
             if (BUNDLE_EXTS.some((ext) => low.endsWith(ext))) {
               void loadBundle(f.path);
-            } else if (IMAGE_EXTS.some((ext) => low.endsWith(ext))) {
-              void applyImage(f.path);
+            } else if (ALL_MEDIA_EXTS.some((ext) => low.endsWith(ext))) {
+              void applyImage(f.path, 0);
             }
           }}
         >
@@ -544,7 +748,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
             <div className="w-full h-full glass-panel rounded-2xl flex items-center justify-center p-6">
               <div className="max-w-md w-full space-y-4 text-center">
                 <div className="text-[15px] font-bold text-slate-900">
-                  統合ファイルと確認用画像を読み込んで計測を開始
+                  統合ファイルと確認用画像・動画を読み込んで計測を開始
                 </div>
                 <div className="text-[12px] text-slate-600">
                   ファイルをここにドラッグ＆ドロップするか、下のボタンから選択してください
@@ -577,10 +781,10 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
                       <ImageIcon className="w-5 h-5" />
                     </div>
                     <div className="text-[13px] font-semibold text-slate-900">
-                      2. 確認用画像
+                      2. 確認用画像・動画
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      {applyingImg ? "変換中..." : "PNG / JPG / BMP / TIFF"}
+                      {applyingImg ? "変換中..." : "PNG / JPG / BMP / MP4 / MOV"}
                     </div>
                   </button>
                 </div>
@@ -597,71 +801,92 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
           )}
         </div>
 
-        {/* Right Slim Dock (2 separate boxes: Data Load + Segment Measurement) */}
-        <div className="w-[300px] shrink-0 flex flex-col gap-3 min-h-0">
-          {/* Box 1: Data Load */}
+        {/* Right Slim Dock (2 separate boxes: Data Load Trigger + Segment Measurement) */}
+        <div ref={dockRef} className="w-[300px] shrink-0 flex flex-col min-h-0">
+          {/* Box 1: Collapsible Data Load Modal Trigger */}
           <div
-            style={{ "--reveal-index": 2 } as React.CSSProperties}
-            className="animate-box-reveal glass-panel rounded-2xl p-3.5 space-y-2 shrink-0"
+            className="grid shrink-0 transition-[grid-template-rows,margin-bottom] duration-[360ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+            style={{
+              gridTemplateRows: dataSlotCollapsed ? "0fr" : "1fr",
+              marginBottom: dataSlotCollapsed ? "0px" : "12px",
+            }}
           >
-            <div className="text-[12px] font-bold text-slate-800">データ読込</div>
-
-            <div className="flex items-center gap-1.5">
-              <span className="w-[62px] text-[11px] font-semibold text-slate-600 shrink-0">
-                統合データ
-              </span>
-              <ScrollablePathInput
-                value={state.bundlePath}
-                onChange={(e) =>
-                  onChangeState((prev) => ({ ...prev, bundlePath: e.target.value }))
-                }
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing && state.bundlePath.trim()) {
-                    e.preventDefault();
-                    void loadBundle(state.bundlePath);
-                  }
-                }}
-                placeholder=".npz / .npy"
-                className="flex-1 min-w-0 rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-              />
-              <button
-                type="button"
-                disabled={loadingBundle}
-                onClick={() => void handlePickBundle()}
-                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/80 hover:bg-white text-[11px] font-semibold text-slate-800 border border-white"
+            <div className="min-h-0 overflow-hidden">
+              <div
+                style={{ "--reveal-index": 2 } as React.CSSProperties}
+                className={[
+                  "animate-box-reveal transition-opacity duration-150",
+                  dataTriggerHidden ? "opacity-0 pointer-events-none" : "opacity-100",
+                ].join(" ")}
               >
-                <FolderOpen className="w-3 h-3 text-blue-600" />
-                参照
-              </button>
-            </div>
+                <button
+                  ref={dataTriggerRef}
+                  type="button"
+                  onClick={openDataModal}
+                  className="btn-compact w-full text-left glass-panel rounded-2xl p-3.5 hover:bg-white/80 space-y-2 group"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <FolderOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span className="text-[12px] font-bold text-slate-800">データ読込</span>
+                    </div>
+                    <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-blue-600 group-hover:translate-x-0.5 transition-transform shrink-0">
+                      {state.data || state.imagePath ? "変更" : "選択"}
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
 
-            <div className="flex items-center gap-1.5">
-              <span className="w-[62px] text-[11px] font-semibold text-slate-600 shrink-0">
-                確認用画像
-              </span>
-              <ScrollablePathInput
-                value={state.imagePath}
-                onChange={(e) =>
-                  onChangeState((prev) => ({ ...prev, imagePath: e.target.value }))
-                }
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing && state.imagePath.trim()) {
-                    e.preventDefault();
-                    void applyImage(state.imagePath);
-                  }
-                }}
-                placeholder="PNG / JPG / BMP / TIFF"
-                className="flex-1 min-w-0 rounded-lg glass-subtle px-2.5 py-1 text-[11px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-              />
-              <button
-                type="button"
-                disabled={applyingImg}
-                onClick={() => void handlePickImage()}
-                className="btn-compact shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/80 hover:bg-white text-[11px] font-semibold text-slate-800 border border-white"
-              >
-                <FolderOpen className="w-3 h-3 text-blue-600" />
-                参照
-              </button>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-500 font-semibold shrink-0">統合データ</span>
+                      {bundleName ? (
+                        <span
+                          title={state.bundlePath}
+                          className="inline-flex items-center gap-1 min-w-0 max-w-[180px] rounded-md bg-white/75 border border-white/90 px-2 py-0.5 text-slate-800 font-mono"
+                        >
+                          <span
+                            className={[
+                              "w-1.5 h-1.5 rounded-full shrink-0",
+                              state.data ? "bg-emerald-500" : "bg-amber-400",
+                            ].join(" ")}
+                          />
+                          <span className="truncate">{bundleName}</span>
+                        </span>
+                      ) : (
+                        <span className="rounded-md bg-slate-500/10 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                          未設定
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-slate-500 font-semibold shrink-0">確認用画像</span>
+                      {mediaName ? (
+                        <span
+                          title={state.imagePath}
+                          className="inline-flex items-center gap-1 min-w-0 max-w-[180px] rounded-md bg-white/75 border border-white/90 px-2 py-0.5 text-slate-800 font-mono"
+                        >
+                          {isVideoMedia ? (
+                            <Film className="w-3 h-3 text-blue-600 shrink-0" />
+                          ) : (
+                            <ImageIcon className="w-3 h-3 text-blue-600 shrink-0" />
+                          )}
+                          <span className="truncate">{mediaName}</span>
+                          {isVideoMedia && (
+                            <span className="text-[10px] text-blue-700 font-semibold shrink-0 tabular-nums">
+                              #{currentFrameIndex}
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="rounded-md bg-slate-500/10 px-2 py-0.5 text-[10px] font-medium text-slate-500">
+                          未設定
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -783,7 +1008,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
           </div>
 
           <div className="rounded-xl glass-subtle p-2.5 text-[10px] text-slate-600 space-y-0.5 shrink-0">
-            <div>・画像/統合ファイルをD&amp;Dで差し替え可能</div>
+            <div>・画像/動画/統合ファイルをD&amp;Dで差し替え可能</div>
             <div>・左クリック2点で計測（自動保存・複数本OK）</div>
             <div>・線分/頂点クリックで選択（ドラッグ・矢印で微調整）</div>
             <div>・右クリック/Esc で引きかけ取消 / Delete で削除</div>
@@ -1262,6 +1487,244 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
           </div>,
           document.body
         )}
+
+      {/* Morphing Data Load Modal */}
+      {dataModalPhase !== "closed" &&
+        createPortal(
+          <div
+            onClick={closeDataModal}
+            className={[
+              "fixed inset-0 z-40 flex items-center justify-center p-4 transition-colors duration-[320ms] ease-out",
+              dataModalPhase === "open" ? "bg-slate-900/20" : "bg-slate-900/0",
+            ].join(" ")}
+          >
+            <div
+              ref={dataModalRef}
+              onClick={(e) => e.stopPropagation()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOverDataModal(true);
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                setDragOverDataModal(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverDataModal(false);
+                const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
+                if (!f?.path) return;
+                const low = f.path.toLowerCase();
+                if (BUNDLE_EXTS.some((ext) => low.endsWith(ext))) {
+                  void loadBundle(f.path);
+                } else if (ALL_MEDIA_EXTS.some((ext) => low.endsWith(ext))) {
+                  void applyImage(f.path, 0);
+                }
+              }}
+              className={[
+                "glass-modal rounded-2xl w-[620px] max-w-[calc(100vw-2rem)] p-5 will-change-transform origin-center",
+                dragOverDataModal ? "ring-2 ring-blue-500/75" : "",
+              ].join(" ")}
+            >
+              <div
+                className={[
+                  "space-y-4 transition-opacity",
+                  dataModalPhase === "open"
+                    ? "opacity-100 duration-200 delay-[70ms]"
+                    : "opacity-0 duration-150 delay-0",
+                ].join(" ")}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-600 flex items-center justify-center shrink-0">
+                      <FolderOpen className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="text-[15px] font-bold text-slate-900">データ読込</h2>
+                      <p className="text-[11px] text-slate-500">
+                        統合ファイル（.npz / .npy）と確認用の画像・動画を指定します
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={closeDataModal}
+                    className="btn-compact p-1.5 rounded-xl hover:bg-slate-900/10 text-slate-600 shrink-0"
+                    aria-label="閉じる"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-3.5">
+                  {/* Bundle Path Row */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[12px] font-semibold text-slate-700">
+                        統合データ（.npz / .npy）
+                      </label>
+                      <span
+                        className={[
+                          "text-[10px] font-semibold px-2 py-0.5 rounded-full border",
+                          state.data
+                            ? "bg-emerald-500/15 text-emerald-800 border-emerald-500/30"
+                            : "bg-slate-500/10 text-slate-600 border-slate-400/30",
+                        ].join(" ")}
+                      >
+                        {loadingBundle ? "読込中..." : state.data ? "読込済み" : "未読込"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <ScrollablePathInput
+                        value={state.bundlePath}
+                        onChange={(e) =>
+                          onChangeState((prev) => ({ ...prev, bundlePath: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          if (
+                            e.key === "Enter" &&
+                            !e.nativeEvent.isComposing &&
+                            state.bundlePath.trim()
+                          ) {
+                            e.preventDefault();
+                            void loadBundle(state.bundlePath);
+                          }
+                        }}
+                        placeholder="統合ファイルのパスを入力 または 参照から選択（.npz / .npy）"
+                        className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-2 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                      />
+                      <button
+                        type="button"
+                        disabled={loadingBundle}
+                        onClick={() => void handlePickBundle()}
+                        className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white shadow-sm disabled:opacity-45"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+                        参照
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Confirmation Image / Video Path Row */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[12px] font-semibold text-slate-700">
+                        確認用画像・動画
+                      </label>
+                      <span
+                        className={[
+                          "text-[10px] font-semibold px-2 py-0.5 rounded-full border",
+                          state.warpedUrl
+                            ? "bg-blue-500/15 text-blue-800 border-blue-500/30"
+                            : "bg-slate-500/10 text-slate-600 border-slate-400/30",
+                        ].join(" ")}
+                      >
+                        {applyingImg ? "変換中..." : state.warpedUrl ? "適用済み" : "未適用"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <ScrollablePathInput
+                        value={state.imagePath}
+                        onChange={(e) =>
+                          onChangeState((prev) => ({
+                            ...prev,
+                            imagePath: e.target.value,
+                            frameIndex: 0,
+                          }))
+                        }
+                        onKeyDown={(e) => {
+                          if (
+                            e.key === "Enter" &&
+                            !e.nativeEvent.isComposing &&
+                            state.imagePath.trim()
+                          ) {
+                            e.preventDefault();
+                            void applyImage(state.imagePath, 0);
+                          }
+                        }}
+                        placeholder="PNG / JPG / BMP / TIFF / MP4 / AVI / MOV / MKV"
+                        className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-2 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                      />
+                      <button
+                        type="button"
+                        disabled={applyingImg}
+                        onClick={() => void handlePickImage()}
+                        className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/85 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white shadow-sm disabled:opacity-45"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+                        参照
+                      </button>
+                    </div>
+
+                    {isVideoMedia && (
+                      <div className="rounded-xl bg-blue-500/8 border border-blue-500/20 px-3 py-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-[11px] text-slate-700 font-mono tabular-nums min-w-0">
+                          <Film className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                          <span className="truncate">
+                            動画フレーム #{currentFrameIndex}
+                            {state.mediaMeta && state.mediaMeta.frameCount > 0
+                              ? ` / ${state.mediaMeta.frameCount - 1}`
+                              : ""}
+                            {state.mediaMeta && state.mediaMeta.fps > 0
+                              ? ` · ${state.mediaMeta.fps.toFixed(2)} fps`
+                              : ""}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={applyingImg}
+                          onClick={() => setFramePickerOpen(true)}
+                          className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/85 hover:bg-white text-[11px] font-semibold text-slate-800 border border-white disabled:opacity-45"
+                        >
+                          <Film className="w-3.5 h-3.5 text-blue-600" />
+                          フレーム選択
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  className={[
+                    "rounded-xl border border-dashed px-3.5 py-2.5 flex items-center gap-2 text-[11px] transition-colors",
+                    dragOverDataModal
+                      ? "border-blue-500 bg-blue-500/10 text-blue-800"
+                      : "border-slate-400/40 bg-white/40 text-slate-600",
+                  ].join(" ")}
+                >
+                  <Upload className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span>
+                    このモーダル内に .npz / .npy または画像・動画ファイルをドラッグ＆ドロップして読み込むこともできます
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={closeDataModal}
+                    className="btn-compact px-4 py-1.5 rounded-xl bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/90"
+                  >
+                    閉じる
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      <VideoFramePickerModal
+        open={framePickerOpen}
+        videoPath={state.imagePath.trim()}
+        initialFrameIndex={currentFrameIndex}
+        initialFrameCount={state.mediaMeta?.frameCount ?? 0}
+        initialFps={state.mediaMeta?.fps ?? 0}
+        onConfirm={(nextIdx) => {
+          setFramePickerOpen(false);
+          void applyImage(state.imagePath, nextIdx, { preserveSegments: true });
+        }}
+        onClose={() => setFramePickerOpen(false)}
+      />
     </div>
   );
 });

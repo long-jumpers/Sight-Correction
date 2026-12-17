@@ -384,7 +384,10 @@ type PyWebViewApi = {
   verify_load_homography: (
     path_str: string
   ) => Promise<{ ok: boolean; error?: string } & Partial<VerifyHomographyData>>;
-  verify_apply_image: (image_path_str: string) => Promise<{
+  verify_apply_image: (
+    image_path_str: string,
+    frame_index?: number
+  ) => Promise<{
     ok: boolean;
     error?: string;
     warped_preview_url?: string;
@@ -394,6 +397,11 @@ type PyWebViewApi = {
       height_px: number;
       clamped: boolean;
     };
+    is_video?: boolean;
+    frame_index?: number;
+    frame_count?: number;
+    fps?: number;
+    duration_sec?: number;
   }>;
   verify_save_warped_image: (
     target_path_str?: string

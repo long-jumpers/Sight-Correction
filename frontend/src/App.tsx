@@ -121,6 +121,8 @@ export const App: React.FC = () => {
   const [verifyState, setVerifyState] = useState<VerifyPageState>({
     bundlePath: "",
     imagePath: "",
+    frameIndex: 0,
+    mediaMeta: null,
     data: null,
     warpedUrl: "",
     warpedScale: null,

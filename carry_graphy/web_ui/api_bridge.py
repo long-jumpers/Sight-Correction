@@ -1635,21 +1635,25 @@ class CarryGraphyApi:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def verify_apply_image(self, image_path_str: str) -> dict[str, Any]:
+    def verify_apply_image(self, image_path_str: str, frame_index: int = 0) -> dict[str, Any]:
         _ensure_heavy_imports()
         if self._verify_matrix is None:
             return {"ok": False, "error": "先に統合ファイル（.npz / .npy）を読み込んでください。"}
         img_raw = str(image_path_str or "").strip()
         if not img_raw:
-            return {"ok": False, "error": "確認用の画像を選択してください。"}
+            return {"ok": False, "error": "確認用の画像または動画を選択してください。"}
         img_path = Path(img_raw)
         if not img_path.is_file():
-            return {"ok": False, "error": f"画像が見つかりません: {img_path}"}
-        if img_path.suffix.lower() not in IMAGE_EXTENSIONS:
-            return {"ok": False, "error": f"対応していない画像形式です: {img_path.suffix}"}
-        image = read_image_color(img_path)
-        if image is None or image.size == 0:
-            return {"ok": False, "error": f"画像を読み込めませんでした: {img_path}"}
+            return {"ok": False, "error": f"ファイルが見つかりません: {img_path}"}
+        if (
+            img_path.suffix.lower() not in IMAGE_EXTENSIONS
+            and img_path.suffix.lower() not in VIDEO_EXTENSIONS
+        ):
+            return {"ok": False, "error": f"対応していないファイル形式です: {img_path.suffix}"}
+        try:
+            image, media_meta = self._load_reference_media(img_path, frame_index=frame_index)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
         diagnostics = evaluate_homography_from_metadata(self._verify_matrix, self._verify_metadata)
         target_mm_per_px = diagnostics["resolution"]["center_mm_per_px"]
@@ -1670,6 +1674,11 @@ class CarryGraphyApi:
             "ok": True,
             "warped_preview_url": warped_url,
             "warped_scale": warp_scale_info,
+            "is_video": bool(media_meta.get("is_video", False)),
+            "frame_index": int(media_meta.get("frame_index", 0)),
+            "frame_count": int(media_meta.get("frame_count", 1)),
+            "fps": float(media_meta.get("fps", 0.0)),
+            "duration_sec": float(media_meta.get("duration_sec", 0.0)),
         }
 
     def verify_save_warped_image(self, target_path_str: str = "") -> dict[str, Any]:
