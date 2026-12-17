@@ -43,9 +43,46 @@ interface RefPreviewInfo {
   fps: number;
 }
 
+const MAX_REF_PREVIEW_CACHE = 10;
 const refPreviewCache = new Map<string, RefPreviewInfo>();
 
-export const HomographyPage: React.FC<HomographyPageProps> = ({
+function setBoundedRefCache(key: string, value: RefPreviewInfo): void {
+  if (refPreviewCache.has(key)) {
+    refPreviewCache.delete(key);
+  }
+  refPreviewCache.set(key, value);
+  while (refPreviewCache.size > MAX_REF_PREVIEW_CACHE) {
+    const oldestKey = refPreviewCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    refPreviewCache.delete(oldestKey);
+  }
+}
+
+const DIAG_BADGE_STYLES: Record<DiagnosticStatus, string> = {
+  good: "bg-emerald-500/15 text-emerald-800 border-emerald-500/30",
+  warn: "bg-amber-500/15 text-amber-800 border-amber-500/35",
+  danger: "bg-rose-500/15 text-rose-800 border-rose-500/35",
+  neutral: "bg-slate-500/10 text-slate-600 border-slate-400/30",
+};
+
+const DIAG_CARD_STYLES: Record<DiagnosticStatus, string> = {
+  good: "glass-subtle",
+  warn: "bg-amber-50/70 border border-amber-400/45",
+  danger: "bg-rose-50/75 border border-rose-400/50",
+  neutral: "glass-subtle",
+};
+
+const COEFF_CHIP_STYLES: Record<DiagnosticStatus, string> = {
+  good: "bg-emerald-500/10 border border-emerald-500/30 text-emerald-900",
+  warn: "bg-amber-500/15 border border-amber-500/40 text-amber-900",
+  danger: "bg-rose-500/15 border border-rose-500/40 text-rose-900",
+  neutral: "glass-subtle text-slate-900",
+};
+
+const fmtSigned = (value: number, digits: number) =>
+  `${value >= 0 ? "+" : ""}${value.toFixed(digits)}`;
+
+export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
   calibration,
   homography,
   fallbackHomography,
@@ -102,34 +139,38 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
     const cached = refPreviewCache.get(cacheKey);
     if (cached) {
       setPreview(cached);
+      return;
     }
     let cancelled = false;
-    waitForApi()
-      .then((api) => api.preview_reference_image(raw, currentFrameIndex))
-      .then((res) => {
-        if (!cancelled && res.ok && res.preview_url) {
-          const info: RefPreviewInfo = {
-            url: res.preview_url,
-            w: res.width || 0,
-            h: res.height || 0,
-            isVideo: Boolean(res.is_video),
-            frameIndex: typeof res.frame_index === "number" ? res.frame_index : currentFrameIndex,
-            frameCount: typeof res.frame_count === "number" ? res.frame_count : 0,
-            fps: typeof res.fps === "number" ? res.fps : 0,
-          };
-          refPreviewCache.set(`${raw}::${info.frameIndex}`, info);
-          setPreview(info);
-          if (info.isVideo && info.frameIndex !== currentFrameIndex) {
-            onChangeHomography({ frame_index: info.frameIndex });
+    const timer = window.setTimeout(() => {
+      waitForApi()
+        .then((api) => api.preview_reference_image(raw, currentFrameIndex))
+        .then((res) => {
+          if (!cancelled && res.ok && res.preview_url) {
+            const info: RefPreviewInfo = {
+              url: res.preview_url,
+              w: res.width || 0,
+              h: res.height || 0,
+              isVideo: Boolean(res.is_video),
+              frameIndex: typeof res.frame_index === "number" ? res.frame_index : currentFrameIndex,
+              frameCount: typeof res.frame_count === "number" ? res.frame_count : 0,
+              fps: typeof res.fps === "number" ? res.fps : 0,
+            };
+            setBoundedRefCache(`${raw}::${info.frameIndex}`, info);
+            setPreview(info);
+            if (info.isVideo && info.frameIndex !== currentFrameIndex) {
+              onChangeHomography({ frame_index: info.frameIndex });
+            }
+          } else if (!cancelled && !res.ok) {
+            refPreviewCache.delete(cacheKey);
+            setPreview(null);
           }
-        } else if (!cancelled && !res.ok) {
-          refPreviewCache.delete(cacheKey);
-          setPreview(null);
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    }, 150);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [homography.image, currentFrameIndex, onChangeHomography]);
 
@@ -238,30 +279,6 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
       setSavingUndistorted(false);
     }
   };
-
-  const diagBadgeStyles: Record<DiagnosticStatus, string> = {
-    good: "bg-emerald-500/15 text-emerald-800 border-emerald-500/30",
-    warn: "bg-amber-500/15 text-amber-800 border-amber-500/35",
-    danger: "bg-rose-500/15 text-rose-800 border-rose-500/35",
-    neutral: "bg-slate-500/10 text-slate-600 border-slate-400/30",
-  };
-
-  const diagCardStyles: Record<DiagnosticStatus, string> = {
-    good: "glass-subtle",
-    warn: "bg-amber-50/70 border border-amber-400/45",
-    danger: "bg-rose-50/75 border border-rose-400/50",
-    neutral: "glass-subtle",
-  };
-
-  const coeffChipStyles: Record<DiagnosticStatus, string> = {
-    good: "bg-emerald-500/10 border border-emerald-500/30 text-emerald-900",
-    warn: "bg-amber-500/15 border border-amber-500/40 text-amber-900",
-    danger: "bg-rose-500/15 border border-rose-500/40 text-rose-900",
-    neutral: "glass-subtle text-slate-900",
-  };
-
-  const fmtSigned = (value: number, digits: number) =>
-    `${value >= 0 ? "+" : ""}${value.toFixed(digits)}`;
 
   const diag = calibration?.diagnostics;
 
@@ -560,7 +577,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               {/* 2. Reprojection Error (RMSE) */}
               <div
                 className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
-                  diagCardStyles[diag.rmse.status]
+                  DIAG_CARD_STYLES[diag.rmse.status]
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
@@ -569,7 +586,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
                   </span>
                   <span
                     className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                      diagBadgeStyles[diag.rmse.status]
+                      DIAG_BADGE_STYLES[diag.rmse.status]
                     }`}
                   >
                     {diag.rmse.label}
@@ -588,7 +605,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               {/* 3. Focal Length & Aspect Diff */}
               <div
                 className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
-                  diagCardStyles[diag.focal_aspect.status]
+                  DIAG_CARD_STYLES[diag.focal_aspect.status]
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
@@ -597,7 +614,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
                   </span>
                   <span
                     className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                      diagBadgeStyles[diag.focal_aspect.status]
+                      DIAG_BADGE_STYLES[diag.focal_aspect.status]
                     }`}
                   >
                     {diag.focal_aspect.label}
@@ -614,7 +631,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               {/* 4. Principal Point & Center Offset */}
               <div
                 className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
-                  diagCardStyles[diag.principal_point.status]
+                  DIAG_CARD_STYLES[diag.principal_point.status]
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
@@ -623,7 +640,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
                   </span>
                   <span
                     className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                      diagBadgeStyles[diag.principal_point.status]
+                      DIAG_BADGE_STYLES[diag.principal_point.status]
                     }`}
                   >
                     {diag.principal_point.label}
@@ -647,7 +664,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               {/* 5. Radial Distortion Monotonicity */}
               <div
                 className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
-                  diagCardStyles[diag.radial_monotonicity.status]
+                  DIAG_CARD_STYLES[diag.radial_monotonicity.status]
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
@@ -656,7 +673,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
                   </span>
                   <span
                     className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                      diagBadgeStyles[diag.radial_monotonicity.status]
+                      DIAG_BADGE_STYLES[diag.radial_monotonicity.status]
                     }`}
                   >
                     {diag.radial_monotonicity.label}
@@ -673,7 +690,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
               {/* 6. Tangential Distortion Edge Shift */}
               <div
                 className={`rounded-xl px-3 py-2.5 flex flex-col justify-between gap-1.5 ${
-                  diagCardStyles[diag.tangential_shift.status]
+                  DIAG_CARD_STYLES[diag.tangential_shift.status]
                 }`}
               >
                 <div className="flex items-center justify-between gap-1.5">
@@ -682,7 +699,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
                   </span>
                   <span
                     className={`shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                      diagBadgeStyles[diag.tangential_shift.status]
+                      DIAG_BADGE_STYLES[diag.tangential_shift.status]
                     }`}
                   >
                     {diag.tangential_shift.label}
@@ -720,7 +737,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
                 ).map((coeff) => (
                   <div
                     key={coeff.name}
-                    className={`rounded-xl px-2.5 py-2 text-center ${coeffChipStyles[coeff.status]}`}
+                    className={`rounded-xl px-2.5 py-2 text-center ${COEFF_CHIP_STYLES[coeff.status]}`}
                   >
                     <div className="text-[10px] font-mono font-semibold opacity-75">
                       {coeff.name}
@@ -861,4 +878,4 @@ export const HomographyPage: React.FC<HomographyPageProps> = ({
       />
     </div>
   );
-};
+});

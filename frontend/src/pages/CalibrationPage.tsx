@@ -20,7 +20,44 @@ interface VideoPreviewInfo {
   duration: number;
 }
 
+const MAX_PREVIEW_CACHE = 10;
 const videoPreviewCache = new Map<string, VideoPreviewInfo>();
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  }
+  cache.set(key, value);
+  while (cache.size > MAX_PREVIEW_CACHE) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
+
+const K3_OPTIONS = [
+  {
+    value: "auto" as const,
+    label: "自動",
+    title: "和集合カバレッジに応じて k3 固定を自動判定",
+  },
+  {
+    value: "fixed" as const,
+    label: "固定 (0)",
+    title: "k3 を常に 0 で固定 (CALIB_FIX_K3)",
+  },
+] as const;
+
+const CPU_MODE_OPTIONS = [
+  { value: "eco" as const, label: "省電力" },
+  { value: "standard" as const, label: "標準" },
+  { value: "max" as const, label: "最大" },
+] as const;
+
+const EXEC_MODE_OPTIONS = [
+  { value: "local" as const, label: "ローカル" },
+  { value: "colab" as const, label: "Colab" },
+] as const;
 
 export interface ArucoSampleInfo {
   dataUrl: string;
@@ -44,7 +81,7 @@ export async function prefetchArucoSample(dictionaryName: string): Promise<Aruco
         grid: res.grid || "",
         count: res.count || "",
       };
-      arucoSampleCache.set(key, info);
+      setBoundedCache(arucoSampleCache, key, info);
       return info;
     }
   } catch {
@@ -89,7 +126,7 @@ interface CalibrationPageProps {
 const VIDEO_EXTS = [".mp4", ".avi", ".mov", ".mkv", ".m4v"];
 const CAL_EXTS = [".npz", ".npy"];
 
-export const CalibrationPage: React.FC<CalibrationPageProps> = ({
+export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
   calibration,
   fallbackCalibration,
   colab,
@@ -166,30 +203,34 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
     const cached = videoPreviewCache.get(raw);
     if (cached) {
       setVideoPreview(cached);
+      return;
     }
     let cancelled = false;
-    waitForApi()
-      .then((api) => api.preview_video(raw))
-      .then((res) => {
-        if (!cancelled && res.ok && res.preview_url) {
-          const info: VideoPreviewInfo = {
-            url: res.preview_url,
-            w: res.width || 0,
-            h: res.height || 0,
-            fps: res.fps || 0,
-            frames: res.frame_count || 0,
-            duration: res.duration_sec || 0,
-          };
-          videoPreviewCache.set(raw, info);
-          setVideoPreview(info);
-        } else if (!cancelled && !res.ok) {
-          videoPreviewCache.delete(raw);
-          setVideoPreview(null);
-        }
-      })
-      .catch(() => {});
+    const timer = window.setTimeout(() => {
+      waitForApi()
+        .then((api) => api.preview_video(raw))
+        .then((res) => {
+          if (!cancelled && res.ok && res.preview_url) {
+            const info: VideoPreviewInfo = {
+              url: res.preview_url,
+              w: res.width || 0,
+              h: res.height || 0,
+              fps: res.fps || 0,
+              frames: res.frame_count || 0,
+              duration: res.duration_sec || 0,
+            };
+            setBoundedCache(videoPreviewCache, raw, info);
+            setVideoPreview(info);
+          } else if (!cancelled && !res.ok) {
+            videoPreviewCache.delete(raw);
+            setVideoPreview(null);
+          }
+        })
+        .catch(() => {});
+    }, 150);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [calibration.video]);
 
@@ -571,18 +612,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 disabled={busy}
                 value={calibration.k3_mode === "fixed" ? "fixed" : "auto"}
                 onChange={(val) => onChangeCalibration({ k3_mode: val })}
-                options={[
-                  {
-                    value: "auto",
-                    label: "自動",
-                    title: "和集合カバレッジに応じて k3 固定を自動判定",
-                  },
-                  {
-                    value: "fixed",
-                    label: "固定 (0)",
-                    title: "k3 を常に 0 で固定 (CALIB_FIX_K3)",
-                  },
-                ]}
+                options={K3_OPTIONS}
               />
             </div>
           </div>
@@ -773,11 +803,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
               disabled={busy || isColab}
               value={calibration.cpu_mode || "standard"}
               onChange={(val) => onChangeCalibration({ cpu_mode: val })}
-              options={[
-                { value: "eco", label: "省電力" },
-                { value: "standard", label: "標準" },
-                { value: "max", label: "最大" },
-              ]}
+              options={CPU_MODE_OPTIONS}
             />
 
             <div className="flex flex-wrap items-center gap-2 ml-auto">
@@ -788,10 +814,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
                 onChange={(val) =>
                   onChangeColab({ mode: val === "local" ? "local" : lastColabSubModeRef.current })
                 }
-                options={[
-                  { value: "local", label: "ローカル" },
-                  { value: "colab", label: "Colab" },
-                ]}
+                options={EXEC_MODE_OPTIONS}
               />
 
               <button
@@ -852,4 +875,4 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = ({
       </div>
     </div>
   );
-};
+});

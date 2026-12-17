@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { clearDecodedImageSlot } from "./utils/decodedImageCache";
 import {
   BoardForm,
   CalibrationForm,
@@ -149,6 +150,7 @@ export const App: React.FC = () => {
   const toastIdRef = useRef(1);
   const saveTimerRef = useRef<number | null>(null);
   const hasSkippedInitialSaveRef = useRef(false);
+  const lastSavedSettingsRef = useRef<string>("");
   const calStartLockRef = useRef(false);
   const homographyImageRef = useRef(homography.image);
   homographyImageRef.current = homography.image;
@@ -156,6 +158,8 @@ export const App: React.FC = () => {
   currentPhaseRef.current = currentPhase;
 
   const resetDownstreamFromCalibration = useCallback(() => {
+    clearDecodedImageSlot("/img/undistorted");
+    clearDecodedImageSlot("/img/warped");
     setPreparedImage(null);
     setPoints([]);
     setCompletion(null);
@@ -164,7 +168,7 @@ export const App: React.FC = () => {
 
   const appendLog = useCallback((text: string, tone: LogEntry["tone"] = "normal") => {
     const id = logIdRef.current++;
-    setLogs((prev) => [...prev.slice(-500), { id, time: nowStamp(), text, tone }]);
+    setLogs((prev) => [...prev.slice(-199), { id, time: nowStamp(), text, tone }]);
   }, []);
 
   const dismissToast = useCallback((id: number) => {
@@ -386,6 +390,8 @@ export const App: React.FC = () => {
 
   const handleChangeHomography = useCallback((patch: Partial<HomographyForm>) => {
     if (patch.image !== undefined && patch.image !== homographyImageRef.current) {
+      clearDecodedImageSlot("/img/undistorted");
+      clearDecodedImageSlot("/img/warped");
       setPreparedImage(null);
       setPoints([]);
       setCompletion(null);
@@ -426,20 +432,28 @@ export const App: React.FC = () => {
         HOMOGRAPHY_NUMERIC_KEYS,
         true
       );
+      const settingsPayload = {
+        calibration: safeCalibration,
+        board: safeBoard,
+        homography: safeHomography,
+        colab,
+        calibration_import: calibrationImport,
+        homography_import: "",
+        resolution_choice: resolutionChoice,
+        loupe_enabled: loupeEnabled,
+        advanced_calibration_open: true,
+      };
+      const serialized = JSON.stringify(settingsPayload);
+      if (serialized === lastSavedSettingsRef.current) {
+        return;
+      }
       waitForApi()
-        .then((api) =>
-          api.save_settings({
-            calibration: safeCalibration,
-            board: safeBoard,
-            homography: safeHomography,
-            colab,
-            calibration_import: calibrationImport,
-            homography_import: "",
-            resolution_choice: resolutionChoice,
-            loupe_enabled: loupeEnabled,
-            advanced_calibration_open: true,
-          })
-        )
+        .then((api) => api.save_settings(settingsPayload))
+        .then((res) => {
+          if (res?.ok) {
+            lastSavedSettingsRef.current = serialized;
+          }
+        })
         .catch(() => {});
     }, 350);
   }, [
@@ -517,14 +531,97 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleCancelCalibration = async () => {
+  const handleCancelCalibration = useCallback(async () => {
     try {
       const api = await waitForApi();
       await api.cancel_calibration();
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "warning");
     }
-  };
+  }, [notify]);
+
+  const handleStartCalibrationRef = useRef<() => Promise<void>>(async () => {});
+  handleStartCalibrationRef.current = handleStartCalibration;
+  const stableStartCalibration = useCallback(() => handleStartCalibrationRef.current(), []);
+
+  const handleChangeColab = useCallback((patch: Partial<ColabForm>) => {
+    setColab((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleOpenVerifyPage = useCallback(() => setVerifyOpen(true), []);
+  const handleCloseVerifyPage = useCallback(() => setVerifyOpen(false), []);
+  const handleOpenBoardModal = useCallback(() => setBoardModalOpen(true), []);
+  const handleCloseBoardModal = useCallback(() => setBoardModalOpen(false), []);
+  const handleOpenColabModal = useCallback(() => setColabModalOpen(true), []);
+  const handleCloseColabModal = useCallback(() => setColabModalOpen(false), []);
+  const handleCancelCalConflict = useCallback(() => setCalConflict(null), []);
+  const handleClearLogs = useCallback(() => setLogs([]), []);
+  const handleBackTo0 = useCallback(() => setCurrentPhase(0), []);
+  const handleBackTo1 = useCallback(() => setCurrentPhase(1), []);
+  const handleBackTo2 = useCallback(() => setCurrentPhase(2), []);
+
+  const handleCalibrationReady = useCallback(
+    (result: CalibrationResult, suggestedHom?: string, autoAdvance?: boolean) => {
+      setCalResult(result);
+      resetDownstreamFromCalibration();
+      applySuggestedHomographyOutput(suggestedHom);
+      if (autoAdvance) setCurrentPhase(1);
+    },
+    [applySuggestedHomographyOutput, resetDownstreamFromCalibration]
+  );
+
+  const handlePreparedImage = useCallback(
+    (info: { width: number; height: number; imageUrl: string }) => {
+      clearDecodedImageSlot("/img/warped");
+      setPreparedImage(info);
+      setPoints([]);
+      setCompletion(null);
+      setMeasureSegments([]);
+      setCurrentPhase(2);
+    },
+    []
+  );
+
+  const handleSavedHomography = useCallback((comp: HomographyCompletion) => {
+    setCompletion(comp);
+    setMeasureSegments([]);
+    setCurrentPhase(3);
+  }, []);
+
+  const handleAppliedTestImage = useCallback(
+    (
+      warpedUrl: string,
+      warpedScale: NonNullable<NonNullable<HomographyCompletion["diagnostics"]>["warped_scale"]>
+    ) => {
+      setMeasureSegments([]);
+      setCompletion((prev) =>
+        prev
+          ? {
+              ...prev,
+              warped_preview_url: warpedUrl,
+              diagnostics: prev.diagnostics
+                ? { ...prev.diagnostics, warped_scale: warpedScale }
+                : prev.diagnostics,
+            }
+          : prev
+      );
+    },
+    []
+  );
+
+  const anyModalOpen = boardModalOpen || colabModalOpen || calConflict !== null;
+  const hasCalResult = calResult !== null;
+  const hasPreparedImage = preparedImage !== null;
+  const hasCompletion = completion !== null;
+
+  const unlockedPhases = useMemo(
+    () => (ready ? [true, hasCalResult, hasPreparedImage, hasCompletion] : [true, false, false, false]),
+    [ready, hasCalResult, hasPreparedImage, hasCompletion]
+  );
+  const completedPhases = useMemo(
+    () => (ready ? [hasCalResult, hasPreparedImage, hasCompletion, hasCompletion] : [false, false, false, false]),
+    [ready, hasCalResult, hasPreparedImage, hasCompletion]
+  );
 
   if (initError) {
     return (
@@ -536,14 +633,6 @@ export const App: React.FC = () => {
       </div>
     );
   }
-
-  const anyModalOpen = boardModalOpen || colabModalOpen || calConflict !== null;
-  const unlockedPhases = ready
-    ? [true, calResult !== null, preparedImage !== null, completion !== null]
-    : [true, false, false, false];
-  const completedPhases = ready
-    ? [calResult !== null, preparedImage !== null, completion !== null, completion !== null]
-    : [false, false, false, false];
 
   return (
     <div className="h-screen w-screen relative overflow-hidden flex flex-col">
@@ -559,7 +648,7 @@ export const App: React.FC = () => {
           <VerificationPage
             state={verifyState}
             onChangeState={setVerifyState}
-            onBack={() => setVerifyOpen(false)}
+            onBack={handleCloseVerifyPage}
             onNotify={notify}
           />
         ) : (
@@ -573,10 +662,10 @@ export const App: React.FC = () => {
                 if (ready) setCurrentPhase(idx);
               }}
               onOpenVerifyPage={() => {
-                if (ready) setVerifyOpen(true);
+                if (ready) handleOpenVerifyPage();
               }}
               onOpenBoardModal={() => {
-                if (ready) setBoardModalOpen(true);
+                if (ready) handleOpenBoardModal();
               }}
             />
 
@@ -601,18 +690,13 @@ export const App: React.FC = () => {
                 progressDetail={progressDetail}
                 logs={logs}
                 onChangeCalibration={handleChangeCalibration}
-                onChangeColab={(patch) => setColab((prev) => ({ ...prev, ...patch }))}
+                onChangeColab={handleChangeColab}
                 onChangeImport={setCalibrationImport}
-                onOpenColabSettings={() => setColabModalOpen(true)}
-                onStartCalibration={handleStartCalibration}
+                onOpenColabSettings={handleOpenColabModal}
+                onStartCalibration={stableStartCalibration}
                 onCancelCalibration={handleCancelCalibration}
-                onClearLogs={() => setLogs([])}
-                onCalibrationReady={(result, suggestedHom, autoAdvance) => {
-                  setCalResult(result);
-                  resetDownstreamFromCalibration();
-                  applySuggestedHomographyOutput(suggestedHom);
-                  if (autoAdvance) setCurrentPhase(1);
-                }}
+                onClearLogs={handleClearLogs}
+                onCalibrationReady={handleCalibrationReady}
                 onNotify={notify}
               />
             )}
@@ -626,15 +710,9 @@ export const App: React.FC = () => {
                 dropEnabled={!anyModalOpen}
                 onChangeHomography={handleChangeHomography}
                 onChangeResolutionChoice={setResolutionChoice}
-                onPreparedImage={(info) => {
-                  setPreparedImage(info);
-                  setPoints([]);
-                  setCompletion(null);
-                  setMeasureSegments([]);
-                  setCurrentPhase(2);
-                }}
+                onPreparedImage={handlePreparedImage}
                 onNotify={notify}
-                onBack={() => setCurrentPhase(0)}
+                onBack={handleBackTo0}
               />
             )}
 
@@ -648,13 +726,9 @@ export const App: React.FC = () => {
                 loupeEnabled={loupeEnabled}
                 onChangePoints={setPoints}
                 onToggleLoupe={setLoupeEnabled}
-                onSaved={(comp) => {
-                  setCompletion(comp);
-                  setMeasureSegments([]);
-                  setCurrentPhase(3);
-                }}
+                onSaved={handleSavedHomography}
                 onNotify={notify}
-                onBack={() => setCurrentPhase(1)}
+                onBack={handleBackTo1}
               />
             )}
 
@@ -663,23 +737,10 @@ export const App: React.FC = () => {
                 completion={completion}
                 measureSegments={measureSegments}
                 onChangeMeasureSegments={setMeasureSegments}
-                onAppliedTestImage={(warpedUrl, warpedScale) => {
-                  setMeasureSegments([]);
-                  setCompletion((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          warped_preview_url: warpedUrl,
-                          diagnostics: prev.diagnostics
-                            ? { ...prev.diagnostics, warped_scale: warpedScale }
-                            : prev.diagnostics,
-                        }
-                      : prev
-                  );
-                }}
+                onAppliedTestImage={handleAppliedTestImage}
                 onNotify={notify}
-                onBackToSettings={() => setCurrentPhase(1)}
-                onReselectPoints={preparedImage ? () => setCurrentPhase(2) : undefined}
+                onBackToSettings={handleBackTo1}
+                onReselectPoints={hasPreparedImage ? handleBackTo2 : undefined}
               />
             )}
               </>
@@ -698,16 +759,16 @@ export const App: React.FC = () => {
         onChangeCalibration={handleChangeCalibration}
         onChangeBoard={handleChangeBoard}
         onNotify={notify}
-        onClose={() => setBoardModalOpen(false)}
+        onClose={handleCloseBoardModal}
       />
 
       <ColabSettingsModal
         open={colabModalOpen}
         colab={colab}
         runtimes={colabRuntimes}
-        onChangeColab={(patch) => setColab((prev) => ({ ...prev, ...patch }))}
+        onChangeColab={handleChangeColab}
         onNotify={notify}
-        onClose={() => setColabModalOpen(false)}
+        onClose={handleCloseColabModal}
       />
 
       <OverwriteConflictModal
@@ -716,7 +777,7 @@ export const App: React.FC = () => {
         busy={calBusy}
         onOverwrite={() => void runStartCalibration("overwrite")}
         onRename={() => void runStartCalibration("rename")}
-        onCancel={() => setCalConflict(null)}
+        onCancel={handleCancelCalConflict}
       />
 
       <ToastContainer

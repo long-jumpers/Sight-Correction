@@ -1,4 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  DecodedSource,
+  getCachedDecodedImage,
+  loadAndDecodeImage,
+  releaseDecodedImage,
+  retainDecodedImage,
+} from "../utils/decodedImageCache";
 
 export const POINT_LABELS = ["左下", "右下", "右上", "左上"] as const;
 export const MIN_ZOOM = 0.5;
@@ -55,9 +62,7 @@ interface PointCanvasProps {
   onZoomLabelChange?: (label: string) => void;
 }
 
-type DecodedSource = ImageBitmap | HTMLImageElement;
-
-export const PointCanvas: React.FC<PointCanvasProps> = ({
+export const PointCanvas: React.FC<PointCanvasProps> = React.memo(({
   imageUrl,
   imageWidth,
   imageHeight,
@@ -73,7 +78,13 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<DecodedSource | null>(null);
-  const [imgStatus, setImgStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [imgStatus, setImgStatus] = useState<"loading" | "ready" | "error">(() =>
+    imageUrl && getCachedDecodedImage(imageUrl) ? "ready" : "loading"
+  );
+
+  const pendingEmitPointsRef = useRef<[number, number][] | null>(null);
+  const lastEmittedPointsRef = useRef<[number, number][] | null>(null);
+  const emitRafRef = useRef<number | null>(null);
 
   // Mutable state ref so draw() / scheduleDraw() never recreate or retrigger image loading
   const stateRef = useRef({
@@ -89,7 +100,9 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
   });
   stateRef.current.imageWidth = imageWidth;
   stateRef.current.imageHeight = imageHeight;
-  stateRef.current.points = points;
+  if (pendingEmitPointsRef.current === null) {
+    stateRef.current.points = points;
+  }
   stateRef.current.selectedIndex = selectedIndex;
   stateRef.current.loupeEnabled = loupeEnabled;
   stateRef.current.keyboardDisabled = keyboardDisabled;
@@ -364,35 +377,75 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     });
   }, [draw]);
 
+  const flushPendingPoints = useCallback(() => {
+    if (emitRafRef.current !== null) {
+      window.cancelAnimationFrame(emitRafRef.current);
+      emitRafRef.current = null;
+    }
+    const next = pendingEmitPointsRef.current;
+    if (next !== null) {
+      pendingEmitPointsRef.current = null;
+      lastEmittedPointsRef.current = next;
+      stateRef.current.onChangePoints(next);
+    }
+  }, []);
+
+  const scheduleEmitPoints = useCallback((next: [number, number][]) => {
+    pendingEmitPointsRef.current = next;
+    stateRef.current.points = next;
+    if (emitRafRef.current !== null) return;
+    emitRafRef.current = window.requestAnimationFrame(() => {
+      emitRafRef.current = null;
+      const latest = pendingEmitPointsRef.current;
+      if (latest !== null) {
+        pendingEmitPointsRef.current = null;
+        lastEmittedPointsRef.current = latest;
+        stateRef.current.onChangePoints(latest);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (emitRafRef.current !== null) {
+        window.cancelAnimationFrame(emitRafRef.current);
+        emitRafRef.current = null;
+      }
+    };
+  }, []);
+
   // Redraw without reloading image whenever points/selection/loupe/status change
   useEffect(() => {
+    if (points === lastEmittedPointsRef.current) {
+      lastEmittedPointsRef.current = null;
+      return;
+    }
     scheduleDraw();
   }, [points, selectedIndex, loupeEnabled, imgStatus, scheduleDraw]);
 
-  // Load & decode image ONLY when imageUrl changes (prevents flicker loop)
+  // Load & decode image ONLY when imageUrl changes (caches latest per slot & releases old ImageBitmap)
   useEffect(() => {
     let cancelled = false;
-    const prev = imgRef.current;
-    imgRef.current = null;
-    if (prev && typeof ImageBitmap !== "undefined" && prev instanceof ImageBitmap) {
-      prev.close();
-    }
 
     if (!imageUrl) {
+      releaseDecodedImage(imgRef.current);
+      imgRef.current = null;
       setImgStatus("loading");
       return;
     }
 
-    setImgStatus("loading");
-
     const onReady = (decoded: DecodedSource) => {
-      if (cancelled) {
-        if (typeof ImageBitmap !== "undefined" && decoded instanceof ImageBitmap) {
-          decoded.close();
-        }
-        return;
-      }
+      if (cancelled) return;
+      retainDecodedImage(decoded);
+      const prev = imgRef.current;
       imgRef.current = decoded;
+      if (prev && prev !== decoded) {
+        releaseDecodedImage(prev);
+      }
       const v = viewRef.current;
       v.fitScale = Math.min(
         Math.max(0.05, (v.width - 32) / Math.max(1, imageWidth)),
@@ -405,32 +458,23 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       scheduleDraw();
     };
 
-    if (typeof createImageBitmap === "function") {
-      fetch(imageUrl)
-        .then((res) => {
-          if (!res.ok) throw new Error("Failed to fetch image");
-          return res.blob();
-        })
-        .then((blob) => createImageBitmap(blob))
+    const cached = getCachedDecodedImage(imageUrl);
+    if (cached) {
+      onReady(cached);
+    } else {
+      setImgStatus("loading");
+      loadAndDecodeImage(imageUrl)
         .then(onReady)
         .catch(() => {
-          if (cancelled) return;
-          const fallback = new Image();
-          fallback.crossOrigin = "anonymous";
-          fallback.onload = () => onReady(fallback);
-          fallback.onerror = () => !cancelled && setImgStatus("error");
-          fallback.src = imageUrl;
+          if (!cancelled) setImgStatus("error");
         });
-    } else {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => onReady(img);
-      img.onerror = () => !cancelled && setImgStatus("error");
-      img.src = imageUrl;
     }
 
     return () => {
       cancelled = true;
+      const current = imgRef.current;
+      imgRef.current = null;
+      releaseDecodedImage(current);
     };
   }, [imageUrl, imageWidth, imageHeight, clampPan, scheduleDraw]);
 
@@ -495,10 +539,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     };
   }, [zoomCommandRef, clampPan, scheduleDraw]);
 
-  const screenToImage = useCallback((clientX: number, clientY: number): [number, number] => {
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+  const screenOffsetToImage = useCallback((sx: number, sy: number): [number, number] => {
     const v = viewRef.current;
     const { imageWidth: iw, imageHeight: ih } = stateRef.current;
     const totalScale = v.fitScale * v.zoom;
@@ -510,15 +551,14 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     ];
   }, []);
 
-  const findHitVertex = (clientX: number, clientY: number): number => {
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+  const findHitVertexAt = (sx: number, sy: number): number => {
     const v = viewRef.current;
     const totalScale = v.fitScale * v.zoom;
+    const pts = stateRef.current.points;
     let bestIdx = -1;
     let bestDist = 16;
-    points.forEach(([px, py], idx) => {
+    for (let idx = 0; idx < pts.length; idx++) {
+      const [px, py] = pts[idx];
       const vx = v.panX + (px + 0.5) * totalScale;
       const vy = v.panY + (py + 0.5) * totalScale;
       const d = Math.hypot(vx - sx, vy - sy);
@@ -526,7 +566,7 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
         bestDist = d;
         bestIdx = idx;
       }
-    });
+    }
     return bestIdx;
   };
 
@@ -558,14 +598,14 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
       v.panY = sy - imgY * newScale;
       clampPan();
 
-      const [ix, iy] = screenToImage(e.clientX, e.clientY);
+      const [ix, iy] = screenOffsetToImage(sx, sy);
       hoverRef.current = { active: true, imgX: ix, imgY: iy };
       stateRef.current.onZoomLabelChange?.(`${Math.round(v.zoom * 100)}%`);
       scheduleDraw();
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
-  }, [clampPan, scheduleDraw, screenToImage]);
+  }, [clampPan, scheduleDraw, screenOffsetToImage]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -628,8 +668,11 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     } catch {
       // ignore if pointer capture is unsupported
     }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
     const v = viewRef.current;
-    const hit = e.button === 0 ? findHitVertex(e.clientX, e.clientY) : -1;
+    const hit = e.button === 0 ? findHitVertexAt(sx, sy) : -1;
     if (hit >= 0) {
       onSelectIndex(hit);
       dragRef.current = {
@@ -658,7 +701,10 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (imgStatus !== "ready") return;
-    const [ix, iy] = screenToImage(e.clientX, e.clientY);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [ix, iy] = screenOffsetToImage(sx, sy);
     hoverRef.current = { active: true, imgX: ix, imgY: iy };
 
     const d = dragRef.current;
@@ -667,18 +713,25 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
         d.moved = true;
       }
       if (d.mode === "vertex" && d.vertexIndex >= 0) {
-        const next = points.map((p, idx) =>
+        const currentPts = stateRef.current.points;
+        const next = currentPts.map((p, idx) =>
           idx === d.vertexIndex ? ([ix, iy] as [number, number]) : p
         );
-        onChangePoints(next);
+        scheduleEmitPoints(next);
+        scheduleDraw();
       } else if (d.mode === "pan" && d.moved) {
         const v = viewRef.current;
         v.panX = d.startPanX + (e.clientX - d.startClientX);
         v.panY = d.startPanY + (e.clientY - d.startClientY);
         clampPan();
+        scheduleDraw();
       }
+    } else if (
+      stateRef.current.loupeEnabled ||
+      (stateRef.current.points.length > 0 && stateRef.current.points.length < 4)
+    ) {
+      scheduleDraw();
     }
-    scheduleDraw();
   };
 
   const finishPointerDrag = (e: React.PointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
@@ -689,11 +742,14 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
     } catch {
       // ignore
     }
+    flushPendingPoints();
     const d = dragRef.current;
     if (!cancelled && d.mode === "pan" && !d.moved && e.button === 0 && imgStatus === "ready") {
-      const [ix, iy] = screenToImage(e.clientX, e.clientY);
-      if (points.length < 4) {
-        const next = [...points, [ix, iy] as [number, number]];
+      const rect = e.currentTarget.getBoundingClientRect();
+      const [ix, iy] = screenOffsetToImage(e.clientX - rect.left, e.clientY - rect.top);
+      const currentPts = stateRef.current.points;
+      if (currentPts.length < 4) {
+        const next = [...currentPts, [ix, iy] as [number, number]];
         onChangePoints(next);
         onSelectIndex(next.length - 1);
       } else {
@@ -722,11 +778,16 @@ export const PointCanvas: React.FC<PointCanvasProps> = ({
         onPointerLeave={() => {
           if (dragRef.current.mode === "none") {
             hoverRef.current.active = false;
-            scheduleDraw();
+            if (
+              stateRef.current.loupeEnabled ||
+              (stateRef.current.points.length > 0 && stateRef.current.points.length < 4)
+            ) {
+              scheduleDraw();
+            }
           }
         }}
         className="w-full h-full block outline-none cursor-crosshair touch-none"
       />
     </div>
   );
-};
+});

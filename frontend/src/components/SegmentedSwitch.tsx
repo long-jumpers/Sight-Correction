@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 
 export interface SegmentOption<T extends string> {
   value: T;
@@ -14,7 +14,7 @@ interface SegmentedSwitchProps<T extends string> {
   size?: "sm" | "md";
 }
 
-export function SegmentedSwitch<T extends string>({
+function SegmentedSwitchInner<T extends string>({
   options,
   value,
   onChange,
@@ -107,3 +107,5 @@ export function SegmentedSwitch<T extends string>({
     </div>
   );
 }
+
+export const SegmentedSwitch = React.memo(SegmentedSwitchInner) as typeof SegmentedSwitchInner;

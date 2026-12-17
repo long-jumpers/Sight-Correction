@@ -43,7 +43,7 @@ const DIAG_CARD_STYLES: Record<DiagnosticStatus, string> = {
 const fmtSigned = (value: number, digits: number) =>
   `${value >= 0 ? "+" : ""}${value.toFixed(digits)}`;
 
-export const CompletionPage: React.FC<CompletionPageProps> = ({
+export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
   completion,
   measureSegments,
   onChangeMeasureSegments,
@@ -542,4 +542,4 @@ export const CompletionPage: React.FC<CompletionPageProps> = ({
       )}
     </div>
   );
-};
+});

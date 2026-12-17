@@ -1,4 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  DecodedSource,
+  getCachedDecodedImage,
+  loadAndDecodeImage,
+  preloadDecodedImage,
+  releaseDecodedImage,
+  retainDecodedImage,
+} from "../utils/decodedImageCache";
 
 export const MIN_ZOOM = 0.5;
 export const MAX_ZOOM = 30.0;
@@ -34,79 +42,28 @@ interface MeasureCanvasProps {
   onZoomLabelChange?: (label: string) => void;
 }
 
-type DecodedSource = ImageBitmap | HTMLImageElement;
-
-const MAX_DECODED_CACHE = 4;
-const decodedSourceCache = new Map<string, DecodedSource>();
-const pendingDecodeCache = new Map<string, Promise<DecodedSource>>();
-
-function closeIfBitmap(src: DecodedSource | null | undefined) {
-  if (src && typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap) {
-    src.close();
-  }
-}
-
-function cacheDecodedSource(url: string, decoded: DecodedSource) {
-  if (decodedSourceCache.has(url)) {
-    decodedSourceCache.delete(url);
-  }
-  decodedSourceCache.set(url, decoded);
-  while (decodedSourceCache.size > MAX_DECODED_CACHE) {
-    const oldestKey = decodedSourceCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldest = decodedSourceCache.get(oldestKey);
-    decodedSourceCache.delete(oldestKey);
-    closeIfBitmap(oldest);
-  }
-}
-
-function loadAndDecodeImage(url: string): Promise<DecodedSource> {
-  const cached = decodedSourceCache.get(url);
-  if (cached) return Promise.resolve(cached);
-  const existing = pendingDecodeCache.get(url);
-  if (existing) return existing;
-
-  const task = (
-    typeof createImageBitmap === "function"
-      ? fetch(url)
-          .then((res) => {
-            if (!res.ok) throw new Error("Failed to fetch image");
-            return res.blob();
-          })
-          .then((blob) => createImageBitmap(blob))
-          .catch(
-            () =>
-              new Promise<DecodedSource>((resolve, reject) => {
-                const fallback = new Image();
-                fallback.crossOrigin = "anonymous";
-                fallback.onload = () => resolve(fallback);
-                fallback.onerror = () => reject(new Error("Failed to load image"));
-                fallback.src = url;
-              })
-          )
-      : new Promise<DecodedSource>((resolve, reject) => {
-          const img = new Image();
-          img.crossOrigin = "anonymous";
-          img.onload = () => resolve(img);
-          img.onerror = () => reject(new Error("Failed to load image"));
-          img.src = url;
-        })
-  )
-    .then((decoded) => {
-      cacheDecodedSource(url, decoded);
-      return decoded;
-    })
-    .finally(() => {
-      pendingDecodeCache.delete(url);
-    });
-
-  pendingDecodeCache.set(url, task);
-  return task;
-}
-
 export function preloadMeasureImage(url: string): void {
-  if (!url) return;
-  void loadAndDecodeImage(url).catch(() => {});
+  preloadDecodedImage(url);
+}
+
+function forEachOrderedSegment(
+  segs: MeasureSegment[],
+  sel: MeasureSelection | null,
+  fn: (seg: MeasureSegment, isSelected: boolean) => void
+): void {
+  let selectedSeg: MeasureSegment | null = null;
+  const selId = sel?.segmentId;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (selId !== undefined && seg.id === selId) {
+      selectedSeg = seg;
+    } else {
+      fn(seg, false);
+    }
+  }
+  if (selectedSeg !== null) {
+    fn(selectedSeg, true);
+  }
 }
 
 function distToSegment(
@@ -125,7 +82,7 @@ function distToSegment(
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
-export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
+export const MeasureCanvas: React.FC<MeasureCanvasProps> = React.memo(({
   imageUrl,
   imageWidth,
   imageHeight,
@@ -143,11 +100,14 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const initialCached = imageUrl ? decodedSourceCache.get(imageUrl) ?? null : null;
-  const imgRef = useRef<DecodedSource | null>(initialCached);
-  const [imgStatus, setImgStatus] = useState<"loading" | "ready" | "error">(
-    initialCached ? "ready" : "loading"
+  const imgRef = useRef<DecodedSource | null>(null);
+  const [imgStatus, setImgStatus] = useState<"loading" | "ready" | "error">(() =>
+    imageUrl && getCachedDecodedImage(imageUrl) ? "ready" : "loading"
   );
+
+  const pendingDraftRef = useRef<[number, number] | null>(null);
+  const pendingVertexRef = useRef<{ segmentId: number; pointIndex: 0 | 1; pt: [number, number] } | null>(null);
+  const emitRafRef = useRef<number | null>(null);
 
   // Mutable state ref so draw() / scheduleDraw() never recreate or retrigger image loading
   const stateRef = useRef({
@@ -168,8 +128,12 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
   stateRef.current.imageWidth = imageWidth;
   stateRef.current.imageHeight = imageHeight;
   stateRef.current.mmPerPx = mmPerPx;
-  stateRef.current.segments = segments;
-  stateRef.current.draftStart = draftStart;
+  if (pendingVertexRef.current === null) {
+    stateRef.current.segments = segments;
+  }
+  if (pendingDraftRef.current === null) {
+    stateRef.current.draftStart = draftStart;
+  }
   stateRef.current.selected = selected;
   stateRef.current.loupeEnabled = loupeEnabled;
   stateRef.current.imgStatus = imgStatus;
@@ -285,13 +249,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     ];
 
     // Draw non-selected segments first, then the selected segment on top
-    const orderedSegs = [
-      ...segs.filter((s) => sel?.segmentId !== s.id),
-      ...segs.filter((s) => sel?.segmentId === s.id),
-    ];
-
-    for (const seg of orderedSegs) {
-      const isSegSelected = sel?.segmentId === seg.id;
+    forEachOrderedSegment(segs, sel, (seg, isSegSelected) => {
       const [x1, y1] = toScreen(seg.p1);
       const [x2, y2] = toScreen(seg.p2);
 
@@ -354,7 +312,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
       ctx.fillText(tag, midX, midY - boxH / 2 - 4);
 
       ctx.restore();
-    }
+    });
 
     // Draft start point & dashed preview line
     if (draft !== null) {
@@ -423,8 +381,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
         ly + ((pt[1] + 0.5 - sy) / srcSize) * LOUPE_SIZE,
       ];
 
-      for (const seg of orderedSegs) {
-        const isSegSelected = sel?.segmentId === seg.id;
+      forEachOrderedSegment(segs, sel, (seg, isSegSelected) => {
         const [lx1, ly1] = toLoupe(seg.p1);
         const [lx2, ly2] = toLoupe(seg.p2);
 
@@ -462,7 +419,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
           ctx.stroke();
         });
         ctx.restore();
-      }
+      });
 
       if (draft !== null) {
         const [ldx, ldy] = toLoupe(draft);
@@ -519,16 +476,64 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     });
   }, [draw]);
 
+  const flushPendingEmit = useCallback(() => {
+    if (emitRafRef.current !== null) {
+      window.cancelAnimationFrame(emitRafRef.current);
+      emitRafRef.current = null;
+    }
+    const draft = pendingDraftRef.current;
+    if (draft !== null) {
+      pendingDraftRef.current = null;
+      stateRef.current.onSetDraftStart(draft);
+    }
+    const vertex = pendingVertexRef.current;
+    if (vertex !== null) {
+      pendingVertexRef.current = null;
+      stateRef.current.onUpdateVertex(vertex.segmentId, vertex.pointIndex, vertex.pt);
+    }
+  }, []);
+
+  const scheduleEmit = useCallback(() => {
+    if (emitRafRef.current !== null) return;
+    emitRafRef.current = window.requestAnimationFrame(() => {
+      emitRafRef.current = null;
+      const draft = pendingDraftRef.current;
+      if (draft !== null) {
+        pendingDraftRef.current = null;
+        stateRef.current.onSetDraftStart(draft);
+      }
+      const vertex = pendingVertexRef.current;
+      if (vertex !== null) {
+        pendingVertexRef.current = null;
+        stateRef.current.onUpdateVertex(vertex.segmentId, vertex.pointIndex, vertex.pt);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (emitRafRef.current !== null) {
+        window.cancelAnimationFrame(emitRafRef.current);
+        emitRafRef.current = null;
+      }
+    };
+  }, []);
+
   // Redraw without reloading image whenever segments/draft/selection/loupe/status change
   useEffect(() => {
     scheduleDraw();
   }, [segments, draftStart, selected, loupeEnabled, imgStatus, scheduleDraw]);
 
-  // Load & decode image ONLY when imageUrl changes (uses pre-decoded cache when available)
+  // Load & decode image ONLY when imageUrl changes (uses pre-decoded cache & ref-counted release)
   useEffect(() => {
     let cancelled = false;
 
     if (!imageUrl) {
+      releaseDecodedImage(imgRef.current);
       imgRef.current = null;
       setImgStatus("loading");
       return;
@@ -536,7 +541,12 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
 
     const onReady = (decoded: DecodedSource) => {
       if (cancelled) return;
+      retainDecodedImage(decoded);
+      const prev = imgRef.current;
       imgRef.current = decoded;
+      if (prev && prev !== decoded) {
+        releaseDecodedImage(prev);
+      }
       const v = viewRef.current;
       v.fitScale = Math.min(
         Math.max(0.05, (v.width - 32) / Math.max(1, imageWidth)),
@@ -549,24 +559,25 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
       scheduleDraw();
     };
 
-    const cached = decodedSourceCache.get(imageUrl);
+    const cached = getCachedDecodedImage(imageUrl);
     if (cached) {
       onReady(cached);
-      return () => {
-        cancelled = true;
-      };
+    } else {
+      releaseDecodedImage(imgRef.current);
+      imgRef.current = null;
+      setImgStatus("loading");
+      loadAndDecodeImage(imageUrl)
+        .then(onReady)
+        .catch(() => {
+          if (!cancelled) setImgStatus("error");
+        });
     }
-
-    imgRef.current = null;
-    setImgStatus("loading");
-    loadAndDecodeImage(imageUrl)
-      .then(onReady)
-      .catch(() => {
-        if (!cancelled) setImgStatus("error");
-      });
 
     return () => {
       cancelled = true;
+      const current = imgRef.current;
+      imgRef.current = null;
+      releaseDecodedImage(current);
     };
   }, [imageUrl, imageWidth, imageHeight, clampPan, scheduleDraw]);
 
@@ -630,10 +641,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     };
   }, [zoomCommandRef, clampPan, scheduleDraw]);
 
-  const screenToImage = useCallback((clientX: number, clientY: number): [number, number] => {
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+  const screenOffsetToImage = useCallback((sx: number, sy: number): [number, number] => {
     const v = viewRef.current;
     const { imageWidth: iw, imageHeight: ih } = stateRef.current;
     const totalScale = v.fitScale * v.zoom;
@@ -645,42 +653,37 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     ];
   }, []);
 
-  const findHitVertex = (clientX: number, clientY: number): { segmentId: number; pointIndex: 0 | 1 } | null => {
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+  const findHitVertexAt = (sx: number, sy: number): { segmentId: number; pointIndex: 0 | 1 } | null => {
     const v = viewRef.current;
     const totalScale = v.fitScale * v.zoom;
     const { segments: segs, selected: sel } = stateRef.current;
+    const selId = sel?.segmentId;
 
     let best: { segmentId: number; pointIndex: 0 | 1 } | null = null;
     let bestDist = 14;
-    // Check selected segment first so ties prefer the currently selected segment
-    const ordered = [
-      ...segs.filter((s) => sel?.segmentId === s.id),
-      ...segs.filter((s) => sel?.segmentId !== s.id),
-    ];
-    for (const seg of ordered) {
+    let bestIsSelected = false;
+
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      const isSelected = selId !== undefined && seg.id === selId;
       const pts: [number, number][] = [seg.p1, seg.p2];
       for (const idx of [0, 1] as const) {
         const vx = v.panX + (pts[idx][0] + 0.5) * totalScale;
         const vy = v.panY + (pts[idx][1] + 0.5) * totalScale;
         const d = Math.hypot(vx - sx, vy - sy);
-        if (d < bestDist - 0.01) {
+        if (d <= 14 && (d < bestDist - 0.01 || (isSelected && !bestIsSelected && d <= bestDist + 0.01))) {
           bestDist = d;
           best = { segmentId: seg.id, pointIndex: idx };
+          bestIsSelected = isSelected;
         }
       }
     }
     return best;
   };
 
-  const isHitDraft = (clientX: number, clientY: number): boolean => {
+  const isHitDraftAt = (sx: number, sy: number): boolean => {
     const draft = stateRef.current.draftStart;
-    if (!draft || !canvasRef.current) return false;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+    if (!draft) return false;
     const v = viewRef.current;
     const totalScale = v.fitScale * v.zoom;
     const dx = v.panX + (draft[0] + 0.5) * totalScale;
@@ -688,17 +691,15 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     return Math.hypot(dx - sx, dy - sy) <= 14;
   };
 
-  const findHitSegment = (clientX: number, clientY: number): number | null => {
-    const rect = canvasRef.current!.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+  const findHitSegmentAt = (sx: number, sy: number): number | null => {
     const v = viewRef.current;
     const totalScale = v.fitScale * v.zoom;
     const { segments: segs } = stateRef.current;
 
     let bestId: number | null = null;
     let bestDist = 8;
-    for (const seg of segs) {
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
       const x1 = v.panX + (seg.p1[0] + 0.5) * totalScale;
       const y1 = v.panY + (seg.p1[1] + 0.5) * totalScale;
       const x2 = v.panX + (seg.p2[0] + 0.5) * totalScale;
@@ -740,14 +741,14 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
       v.panY = sy - imgY * newScale;
       clampPan();
 
-      const [ix, iy] = screenToImage(e.clientX, e.clientY);
+      const [ix, iy] = screenOffsetToImage(sx, sy);
       hoverRef.current = { active: true, imgX: ix, imgY: iy };
       stateRef.current.onZoomLabelChange?.(`${Math.round(v.zoom * 100)}%`);
       scheduleDraw();
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
-  }, [clampPan, scheduleDraw, screenToImage]);
+  }, [clampPan, scheduleDraw, screenOffsetToImage]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -798,13 +799,13 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [scheduleDraw]);
 
-  const updateIdleCursor = (clientX: number, clientY: number) => {
+  const updateIdleCursorAt = (sx: number, sy: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const isGrabbable =
-      isHitDraft(clientX, clientY) ||
-      findHitVertex(clientX, clientY) !== null ||
-      (stateRef.current.draftStart === null && findHitSegment(clientX, clientY) !== null);
+      isHitDraftAt(sx, sy) ||
+      findHitVertexAt(sx, sy) !== null ||
+      (stateRef.current.draftStart === null && findHitSegmentAt(sx, sy) !== null);
     canvas.style.cursor = isGrabbable ? "grab" : "crosshair";
   };
 
@@ -819,8 +820,11 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     } catch {
       // ignore
     }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
     const v = viewRef.current;
-    if (e.button === 0 && isHitDraft(e.clientX, e.clientY)) {
+    if (e.button === 0 && isHitDraftAt(sx, sy)) {
       e.currentTarget.style.cursor = "grabbing";
       dragRef.current = {
         mode: "draft",
@@ -836,7 +840,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
       };
       return;
     }
-    const hitVertex = e.button === 0 ? findHitVertex(e.clientX, e.clientY) : null;
+    const hitVertex = e.button === 0 ? findHitVertexAt(sx, sy) : null;
     if (hitVertex) {
       e.currentTarget.style.cursor = "grabbing";
       onSelect(hitVertex);
@@ -855,7 +859,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     } else {
       const hitSegId =
         e.button === 0 && stateRef.current.draftStart === null
-          ? findHitSegment(e.clientX, e.clientY)
+          ? findHitSegmentAt(sx, sy)
           : null;
       dragRef.current = {
         mode: "pan",
@@ -874,7 +878,10 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (imgStatus !== "ready") return;
-    const [ix, iy] = screenToImage(e.clientX, e.clientY);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const [ix, iy] = screenOffsetToImage(sx, sy);
     hoverRef.current = { active: true, imgX: ix, imgY: iy };
 
     const d = dragRef.current;
@@ -884,21 +891,39 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
       }
       if (d.mode === "draft") {
         e.currentTarget.style.cursor = "grabbing";
-        onSetDraftStart([ix, iy]);
+        const pt: [number, number] = [ix, iy];
+        stateRef.current.draftStart = pt;
+        pendingDraftRef.current = pt;
+        scheduleEmit();
+        scheduleDraw();
       } else if (d.mode === "vertex" && d.vertexSegmentId >= 0) {
         e.currentTarget.style.cursor = "grabbing";
-        onUpdateVertex(d.vertexSegmentId, d.vertexIndex, [ix, iy]);
+        const pt: [number, number] = [ix, iy];
+        stateRef.current.segments = stateRef.current.segments.map((seg) => {
+          if (seg.id !== d.vertexSegmentId) return seg;
+          return d.vertexIndex === 0 ? { ...seg, p1: pt } : { ...seg, p2: pt };
+        });
+        pendingVertexRef.current = {
+          segmentId: d.vertexSegmentId,
+          pointIndex: d.vertexIndex,
+          pt,
+        };
+        scheduleEmit();
+        scheduleDraw();
       } else if (d.mode === "pan" && d.moved) {
         e.currentTarget.style.cursor = "grabbing";
         const v = viewRef.current;
         v.panX = d.startPanX + (e.clientX - d.startClientX);
         v.panY = d.startPanY + (e.clientY - d.startClientY);
         clampPan();
+        scheduleDraw();
       }
     } else if (d.mode === "none") {
-      updateIdleCursor(e.clientX, e.clientY);
+      updateIdleCursorAt(sx, sy);
+      if (stateRef.current.loupeEnabled || stateRef.current.draftStart !== null) {
+        scheduleDraw();
+      }
     }
-    scheduleDraw();
   };
 
   const finishPointerDrag = (e: React.PointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
@@ -909,12 +934,16 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     } catch {
       // ignore
     }
+    flushPendingEmit();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
     const d = dragRef.current;
     if (!cancelled && d.mode === "pan" && !d.moved && imgStatus === "ready") {
       if (e.button === 2 && stateRef.current.draftStart !== null) {
         onSetDraftStart(null);
       } else if (e.button === 0) {
-        const [ix, iy] = screenToImage(e.clientX, e.clientY);
+        const [ix, iy] = screenOffsetToImage(sx, sy);
         if (stateRef.current.draftStart !== null) {
           onCompleteSegment(stateRef.current.draftStart, [ix, iy]);
         } else if (d.hitSegmentId !== null) {
@@ -927,7 +956,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
     dragRef.current.mode = "none";
     dragRef.current.pointerId = -1;
     dragRef.current.hitSegmentId = null;
-    updateIdleCursor(e.clientX, e.clientY);
+    updateIdleCursorAt(sx, sy);
     scheduleDraw();
   };
 
@@ -949,11 +978,13 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = ({
           if (dragRef.current.mode === "none") {
             hoverRef.current.active = false;
             e.currentTarget.style.cursor = "crosshair";
-            scheduleDraw();
+            if (stateRef.current.loupeEnabled || stateRef.current.draftStart !== null) {
+              scheduleDraw();
+            }
           }
         }}
         className="w-full h-full block outline-none cursor-crosshair touch-none"
       />
     </div>
   );
-};
+});

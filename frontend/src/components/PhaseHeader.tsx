@@ -15,7 +15,7 @@ interface PhaseHeaderProps {
   onOpenBoardModal: () => void;
 }
 
-export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
+export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
   phases,
   currentPhase,
   unlockedPhases,
@@ -145,4 +145,4 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = ({
       </div>
     </header>
   );
-};
+});

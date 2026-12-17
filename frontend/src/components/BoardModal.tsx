@@ -18,7 +18,7 @@ interface BoardModalProps {
   onClose: () => void;
 }
 
-export const BoardModal: React.FC<BoardModalProps> = ({
+export const BoardModal: React.FC<BoardModalProps> = React.memo(({
   open,
   calibration,
   fallbackCalibration,
@@ -271,4 +271,4 @@ export const BoardModal: React.FC<BoardModalProps> = ({
       </div>
     </div>
   );
-};
+});

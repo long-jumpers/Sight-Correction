@@ -23,6 +23,7 @@ import {
 import { MeasureCanvas, MeasureSegment, MeasureSelection } from "../components/MeasureCanvas";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
 import { useModalPresence } from "../hooks/useModalPresence";
+import { clearDecodedImageSlot } from "../utils/decodedImageCache";
 
 export interface VerifyPageState {
   bundlePath: string;
@@ -83,7 +84,7 @@ function calcSegmentMetrics(seg: MeasureSegment, mmPerPx: number) {
   };
 }
 
-export const VerificationPage: React.FC<VerificationPageProps> = ({
+export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   state,
   onChangeState,
   onBack,
@@ -147,6 +148,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
         }
         setDraftStart(null);
         setSelected(null);
+        clearDecodedImageSlot("/img/verify_warped");
         onChangeState((prev) => ({
           ...prev,
           imagePath: trimmed,
@@ -184,6 +186,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
         };
         setDraftStart(null);
         setSelected(null);
+        clearDecodedImageSlot("/img/verify_warped");
         onChangeState((prev) => ({
           ...prev,
           bundlePath: trimmed,
@@ -1261,4 +1264,4 @@ export const VerificationPage: React.FC<VerificationPageProps> = ({
         )}
     </div>
   );
-};
+});
