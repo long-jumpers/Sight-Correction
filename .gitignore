@@ -16,3 +16,6 @@ __nonexistent_test.json
 
 # Frontend dependencies (dist/ is committed for Node-free execution)
 frontend/node_modules/
+
+# Local icon generator script
+scripts/generate_icons.py

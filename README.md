@@ -36,6 +36,7 @@ python3 -m venv .venv
 ## 起動
 
 - **Windows（簡単起動）**: `start_gui.vbs` をダブルクリック（コンソールを表示せず GUI のみ起動）
+- **Windows（デスクトップショートカット作成）**: `デスクトップにショートカット作成.vbs` をダブルクリックすると、アプリアイコン付きのショートカット（`Sight-Correction`）をデスクトップに作成できます
 - **Windows（コマンド実行・エラー確認用）**:
   ```powershell
   .\.venv\Scripts\python.exe integrated_app.py
@@ -122,6 +123,8 @@ pts_meter = cv2.perspectiveTransform(pts_undist, H)
 ## ファイル構成
 
 - `start_gui.vbs`: Windows 用ワンクリック起動スクリプト（コンソール非表示で起動・初回は `.venv` 作成と依存導入を自動実行）
+- `デスクトップにショートカット作成.vbs`: アプリアイコン付きのデスクトップショートカット（`Sight-Correction.lnk`）を作成する Windows スクリプト
+- `assets/`: アプリアイコン（`sight-correction.ico` / `sight-correction.png`）
 - `integrated_app.py`: エントリーポイント（PyWebView GUI 起動および `--calibration-worker` サブプロセス実行）
 - `requirements.txt`: ローカル実行用の依存パッケージ（`numpy`, `opencv-contrib-python`, `pywebview`, `requests`）
 - `carry_graphy/core/`: UI 非依存の計算・入出力コア
