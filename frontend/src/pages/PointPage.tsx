@@ -3,6 +3,8 @@ import { RotateCcw, Undo2 } from "lucide-react";
 import { HomographyCompletion, HomographyForm, waitForApi } from "../api/bridge";
 import { ConflictModalInfo, OverwriteConflictModal } from "../components/OverwriteConflictModal";
 import { POINT_LABELS, PointCanvas, validateQuad } from "../components/PointCanvas";
+import { GlassPanel, RevealBox } from "../components/GlassPanel";
+import { useStagedReveal } from "../hooks/useStagedReveal";
 
 interface PointPageProps {
   imageUrl: string;
@@ -33,6 +35,7 @@ export const PointPage: React.FC<PointPageProps> = React.memo(({
 }) => {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [zoomLabel, setZoomLabel] = useState("100%");
+  const revealState = useStagedReveal();
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState<ConflictModalInfo | null>(null);
   const zoomCommandRef = useRef<((factor: number | "fit" | "1:1") => void) | null>(null);
@@ -119,9 +122,11 @@ export const PointPage: React.FC<PointPageProps> = React.memo(({
   return (
     <div className="flex-1 min-h-0 px-5 pb-4 pt-3 flex flex-col gap-3">
       {/* Floating Glass Toolbar */}
-      <div
-        style={{ "--reveal-index": 0 } as React.CSSProperties}
-        className="animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-4 shrink-0"
+      <GlassPanel
+        revealIndex={0}
+        revealState={revealState}
+        outerClassName="shrink-0"
+        className="rounded-2xl px-4 py-2.5 flex items-center justify-between gap-4"
       >
         <div
           className={`text-[13px] font-semibold truncate ${
@@ -157,13 +162,14 @@ export const PointPage: React.FC<PointPageProps> = React.memo(({
             ルーペ
           </label>
         </div>
-      </div>
+      </GlassPanel>
 
       {/* Main Canvas + Right Slim Glass Dock */}
       <div className="flex-1 min-h-0 flex gap-4">
-        <div
-          style={{ "--reveal-index": 1 } as React.CSSProperties}
-          className="animate-box-reveal flex-1 min-w-0"
+        <RevealBox
+          revealIndex={1}
+          revealState={revealState}
+          className="flex-1 min-w-0"
         >
           <PointCanvas
             imageUrl={imageUrl}
@@ -178,11 +184,13 @@ export const PointPage: React.FC<PointPageProps> = React.memo(({
             zoomCommandRef={zoomCommandRef}
             onZoomLabelChange={handleZoomLabelChange}
           />
-        </div>
+        </RevealBox>
 
-        <div
-          style={{ "--reveal-index": 2 } as React.CSSProperties}
-          className="animate-box-reveal w-[272px] shrink-0 glass-panel rounded-2xl p-4 flex flex-col justify-between"
+        <GlassPanel
+          revealIndex={2}
+          revealState={revealState}
+          outerClassName="w-[272px] shrink-0"
+          className="rounded-2xl p-4 flex flex-col justify-between"
         >
           <div>
             <div className="text-[13px] font-bold text-slate-900 mb-2.5">四隅の座標</div>
@@ -276,7 +284,7 @@ export const PointPage: React.FC<PointPageProps> = React.memo(({
               </button>
             </div>
           </div>
-        </div>
+        </GlassPanel>
       </div>
 
       <OverwriteConflictModal

@@ -11,6 +11,8 @@ import {
 import { NumericParamInput } from "../components/NumericParamInput";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
 import { VideoFramePickerModal } from "../components/VideoFramePickerModal";
+import { GlassPanel } from "../components/GlassPanel";
+import { useStagedReveal } from "../hooks/useStagedReveal";
 
 interface HomographyPageProps {
   calibration: CalibrationResult | null;
@@ -99,6 +101,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
   const [savingUndistorted, setSavingUndistorted] = useState(false);
   const [dragImage, setDragImage] = useState(false);
   const [framePickerOpen, setFramePickerOpen] = useState(false);
+  const revealState = useStagedReveal();
   const [videoSession, setVideoSession] = useState<VideoPickerSession | null>(null);
   const preloadSeqRef = useRef(0);
   const lastPreloadedPathRef = useRef("");
@@ -377,9 +380,11 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
     <div className="flex-1 min-h-0 px-5 pb-4 pt-3 grid grid-cols-[1fr_2fr] gap-4">
       {/* Left Column (1): Reference Image (top) + Plane Size (bottom), matching CalibrationPage */}
       <div className="min-h-0 flex flex-col gap-4">
-        <div
-          style={{ "--reveal-index": 0 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5"
+        <GlassPanel
+          revealIndex={0}
+          revealState={revealState}
+          outerClassName="flex-1 min-h-0"
+          className="rounded-2xl p-4 flex flex-col gap-2.5"
         >
           {(preview || isVideoFilePath(homography.image)) && (
             <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-600 tabular-nums px-1">
@@ -482,12 +487,14 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
               className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none"
             />
           </div>
-        </div>
+        </GlassPanel>
 
         {/* Bottom Left: Plane Real-World Dimensions */}
-        <div
-          style={{ "--reveal-index": 1 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl p-4 h-[44%] min-h-[210px] flex flex-col gap-3"
+        <GlassPanel
+          revealIndex={1}
+          revealState={revealState}
+          outerClassName="h-[44%] min-h-[210px]"
+          className="rounded-2xl p-4 flex flex-col gap-3"
         >
           <h2 className="text-[14px] font-bold text-slate-900 shrink-0">実寸設定</h2>
 
@@ -580,15 +587,17 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
               </span>
             )}
           </div>
-        </div>
+        </GlassPanel>
       </div>
 
       {/* Right Column (2): 1. Output Folder | 2. Calibration Diagnostics | 3. Existing Data | 4. Actions */}
       <div className="min-h-0 flex flex-col gap-[13px]">
         {/* 1. Output Folder */}
-        <div
-          style={{ "--reveal-index": 2 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3"
+        <GlassPanel
+          revealIndex={2}
+          revealState={revealState}
+          outerClassName="shrink-0"
+          className="rounded-2xl px-4 py-2.5 flex items-center gap-3"
         >
           <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
           <ScrollablePathInput
@@ -605,13 +614,15 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
             <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
             参照
           </button>
-        </div>
+        </GlassPanel>
 
         {/* 2. Calibration Diagnostics */}
         {calibration && diag ? (
-          <div
-            style={{ "--reveal-index": 3 } as React.CSSProperties}
-            className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3"
+          <GlassPanel
+            revealIndex={3}
+            revealState={revealState}
+            outerClassName="flex-1 min-h-0"
+            className="rounded-2xl p-4 overflow-y-auto flex flex-col gap-3"
           >
             <div className="flex items-center justify-between gap-3 shrink-0">
               <h2 className="text-[14px] font-bold text-slate-900 shrink-0">
@@ -830,18 +841,20 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
                 {savingUndistorted ? "保存中..." : "歪み補正画像を保存"}
               </button>
             </div>
-          </div>
+          </GlassPanel>
         ) : (
-          <div
-            style={{ "--reveal-index": 3 } as React.CSSProperties}
-            className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex items-center justify-center text-[13px] text-slate-500"
+          <GlassPanel
+            revealIndex={3}
+            revealState={revealState}
+            outerClassName="flex-1 min-h-0"
+            className="rounded-2xl p-4 flex items-center justify-center text-[13px] text-slate-500"
           >
             適用中のキャリブレーションデータがありません
-          </div>
+          </GlassPanel>
         )}
 
         {mismatch && (
-          <div className="animate-banner-in glass-panel rounded-2xl p-4 shrink-0 border border-amber-400/60 bg-amber-50/70">
+          <GlassPanel className="animate-banner-in rounded-2xl p-4 shrink-0 border border-amber-400/60 bg-amber-50/70">
             <div className="text-[13px] font-bold text-amber-900">
               基準画像とキャリブレーションの解像度が異なります
             </div>
@@ -900,13 +913,15 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
                 基準画像の解像度に合わせる
               </button>
             </div>
-          </div>
+          </GlassPanel>
         )}
 
         {/* 3. Navigation Actions */}
-        <div
-          style={{ "--reveal-index": 4 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl px-4 py-3 shrink-0 flex items-center justify-between"
+        <GlassPanel
+          revealIndex={4}
+          revealState={revealState}
+          outerClassName="shrink-0"
+          className="rounded-2xl px-4 py-3 flex items-center justify-between"
         >
           <button
             type="button"
@@ -923,7 +938,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
           >
             {busy ? "歪み補正を準備中..." : "四隅の選択へ進む"}
           </button>
-        </div>
+        </GlassPanel>
       </div>
       <VideoFramePickerModal
         open={framePickerOpen}

@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { Check, Grid, Ruler } from "lucide-react";
+import { useGlassBackdropSync } from "../hooks/useGlassBackdropSync";
 
 export interface PhaseDef {
   title: string;
@@ -25,8 +26,13 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
   onOpenBoardModal,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const verifyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const boardBtnRef = useRef<HTMLButtonElement | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const hasMeasuredRef = useRef(false);
+  useGlassBackdropSync(trackRef);
+  useGlassBackdropSync(verifyBtnRef);
+  useGlassBackdropSync(boardBtnRef);
   const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
     left: 0,
     width: 0,
@@ -124,6 +130,7 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
 
       <div className="shrink-0 flex items-center gap-2">
         <button
+          ref={verifyBtnRef}
           type="button"
           onClick={onOpenVerifyPage}
           title="既存の統合ファイル（.npz）で変換・実寸距離を確認"
@@ -134,6 +141,7 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
         </button>
 
         <button
+          ref={boardBtnRef}
           type="button"
           onClick={onOpenBoardModal}
           title="ChArUco ボード作成ツールを開く"

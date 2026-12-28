@@ -27,6 +27,9 @@ import {
 import { MeasureCanvas, MeasureSegment, MeasureSelection } from "../components/MeasureCanvas";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
 import { VideoFramePickerModal } from "../components/VideoFramePickerModal";
+import { GlassPanel, RevealBox } from "../components/GlassPanel";
+import { useGlassBackdropSync } from "../hooks/useGlassBackdropSync";
+import { useStagedReveal } from "../hooks/useStagedReveal";
 import { useModalPresence } from "../hooks/useModalPresence";
 import { clearDecodedImageSlot } from "../utils/decodedImageCache";
 
@@ -171,6 +174,8 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   const [dataModalPhase, setDataModalPhase] = useState<"closed" | "opening" | "open" | "closing">(
     "closed"
   );
+  const revealState = useStagedReveal();
+  const emptyCanvasRef = useRef<HTMLDivElement | null>(null);
   const [diagModal, setDiagModal] = useState<"none" | "homography" | "calibration">("none");
   const lastDiagModalRef = useRef<"homography" | "calibration">("homography");
   if (diagModal !== "none") {
@@ -193,6 +198,8 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   const itemRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const dockRef = useRef<HTMLDivElement | null>(null);
   const dataTriggerRef = useRef<HTMLButtonElement | null>(null);
+  useGlassBackdropSync(dataTriggerRef, revealState);
+  useGlassBackdropSync(emptyCanvasRef, revealState);
   const dataModalRef = useRef<HTMLDivElement | null>(null);
   const morphSourceRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
     null
@@ -644,9 +651,11 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   return (
     <div className="flex-1 min-h-0 px-5 pb-4 pt-3 flex flex-col gap-3">
       {/* Top Bar */}
-      <div
-        style={{ "--reveal-index": 0 } as React.CSSProperties}
-        className="animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 shrink-0"
+      <GlassPanel
+        revealIndex={0}
+        revealState={revealState}
+        outerClassName="shrink-0"
+        className="rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3"
       >
         <div className="flex items-center gap-3 min-w-0">
           <button
@@ -746,15 +755,19 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
             {savingImg ? "保存中..." : "画像を保存"}
           </button>
         </div>
-      </div>
+      </GlassPanel>
 
       {/* Main Body */}
       <div className="flex-1 min-h-0 flex gap-4">
         {/* Left Canvas Area */}
+        <RevealBox
+          revealIndex={1}
+          revealState={revealState}
+          className="flex-1 min-w-0"
+        >
         <div
-          style={{ "--reveal-index": 1 } as React.CSSProperties}
           className={[
-            "animate-box-reveal flex-1 min-w-0 relative rounded-2xl transition-all duration-150",
+            "w-full h-full relative rounded-2xl transition-all duration-150",
             dragOverCanvas ? "ring-2 ring-blue-500/70" : "",
           ].join(" ")}
           onDragOver={(e) => {
@@ -796,7 +809,10 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
               onZoomLabelChange={handleZoomLabelChange}
             />
           ) : (
-            <div className="w-full h-full glass-panel rounded-2xl flex items-center justify-center p-6">
+            <div
+              ref={emptyCanvasRef}
+              className="w-full h-full glass-panel rounded-2xl flex items-center justify-center p-6"
+            >
               <div className="max-w-md w-full space-y-4 text-center">
                 <div className="text-[15px] font-bold text-slate-900">
                   統合ファイルと確認用画像・動画を読み込んで計測を開始
@@ -851,6 +867,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
             </div>
           )}
         </div>
+        </RevealBox>
 
         {/* Right Slim Dock (2 separate boxes: Data Load Trigger + Segment Measurement) */}
         <div ref={dockRef} className="w-[300px] shrink-0 flex flex-col min-h-0">
@@ -863,10 +880,11 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
             }}
           >
             <div className="min-h-0 overflow-hidden">
-              <div
-                style={{ "--reveal-index": 2 } as React.CSSProperties}
+              <RevealBox
+                revealIndex={2}
+                revealState={revealState}
                 className={[
-                  "animate-box-reveal transition-opacity duration-150",
+                  "transition-opacity duration-150",
                   dataTriggerHidden ? "opacity-0 pointer-events-none" : "opacity-100",
                 ].join(" ")}
               >
@@ -937,14 +955,16 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
                     </div>
                   </div>
                 </button>
-              </div>
+              </RevealBox>
             </div>
           </div>
 
           {/* Box 2: Segment Measurement */}
-          <div
-            style={{ "--reveal-index": 3 } as React.CSSProperties}
-            className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-3"
+          <GlassPanel
+            revealIndex={3}
+            revealState={revealState}
+            outerClassName="flex-1 min-h-0"
+            className="rounded-2xl p-4 flex flex-col gap-3"
           >
             {/* Selected Segment Card */}
           <div className="rounded-xl glass-subtle p-3 space-y-2 shrink-0">
@@ -1064,7 +1084,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
             <div>・線分/頂点クリックで選択（ドラッグ・矢印で微調整）</div>
             <div>・右クリック/Esc で引きかけ取消 / Delete で削除</div>
           </div>
-          </div>
+          </GlassPanel>
         </div>
       </div>
 

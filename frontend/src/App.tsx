@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clearDecodedImageSlot } from "./utils/decodedImageCache";
+import { initGlassBackdropCache } from "./utils/glassBackdropCache";
+import { GlassPanel } from "./components/GlassPanel";
 import {
   BoardForm,
   CalibrationForm,
@@ -288,6 +290,10 @@ export const App: React.FC = () => {
       if (raf2) window.cancelAnimationFrame(raf2);
       if (rafReveal) window.cancelAnimationFrame(rafReveal);
     };
+  }, []);
+
+  useEffect(() => {
+    return initGlassBackdropCache();
   }, []);
 
   useEffect(() => {
@@ -673,9 +679,9 @@ export const App: React.FC = () => {
 
             {!ready ? (
               <div className="flex-1 min-h-0 flex items-center justify-center">
-                <div className="glass-panel rounded-2xl px-6 py-3.5 text-[13px] font-medium text-slate-700">
+                <GlassPanel className="rounded-2xl px-6 py-3.5 text-[13px] font-medium text-slate-700">
                   読み込み中...
-                </div>
+                </GlassPanel>
               </div>
             ) : (
               <>

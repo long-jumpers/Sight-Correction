@@ -10,6 +10,8 @@ import {
 import { isValidNumericString, NumericParamInput } from "../components/NumericParamInput";
 import { ScrollablePathInput } from "../components/ScrollablePath";
 import { SegmentedSwitch } from "../components/SegmentedSwitch";
+import { GlassPanel } from "../components/GlassPanel";
+import { useStagedReveal } from "../hooks/useStagedReveal";
 
 interface VideoPreviewInfo {
   url: string;
@@ -161,6 +163,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
+  const revealState = useStagedReveal();
 
   if (colab.mode === "colab_ssh" || colab.mode === "colab_notebook") {
     lastColabSubModeRef.current = colab.mode;
@@ -330,9 +333,11 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
       {/* Left Column (1): Video Drop + Persistent Log */}
       <div className="min-h-0 flex flex-col gap-4">
         {/* Video Drop & Path */}
-        <div
-          style={{ "--reveal-index": 0 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5"
+        <GlassPanel
+          revealIndex={0}
+          revealState={revealState}
+          outerClassName="flex-1 min-h-0"
+          className="rounded-2xl p-4 flex flex-col gap-2.5"
         >
           {videoPreview && (
             <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 tabular-nums px-1">
@@ -407,12 +412,14 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               className="flex-1 min-w-0 bg-transparent text-[12px] font-mono text-slate-800 focus:outline-none disabled:opacity-55"
             />
           </div>
-        </div>
+        </GlassPanel>
 
         {/* Persistent Execution Log */}
-        <div
-          style={{ "--reveal-index": 1 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl p-4 h-[44%] min-h-[190px] flex flex-col"
+        <GlassPanel
+          revealIndex={1}
+          revealState={revealState}
+          outerClassName="h-[44%] min-h-[190px]"
+          className="rounded-2xl p-4 flex flex-col"
         >
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/60">
             <div className="flex items-center gap-2">
@@ -482,15 +489,17 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
             )}
             <div ref={logEndRef} />
           </div>
-        </div>
+        </GlassPanel>
       </div>
 
       {/* Right Column (3): Output Folder + Detailed Settings (Sliders & ArUco Sample) + Run & Existing */}
       <div className="min-h-0 flex flex-col gap-[13px]">
         {/* 1. Output Folder */}
-        <div
-          style={{ "--reveal-index": 2 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-3"
+        <GlassPanel
+          revealIndex={2}
+          revealState={revealState}
+          outerClassName="shrink-0"
+          className="rounded-2xl px-4 py-2.5 flex items-center gap-3"
         >
           <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
           <ScrollablePathInput
@@ -509,12 +518,14 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
             <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
             参照
           </button>
-        </div>
+        </GlassPanel>
 
         {/* Detailed Settings */}
-        <div
-          style={{ "--reveal-index": 3 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl px-4 py-[15px] flex-1 min-h-0 overflow-y-auto space-y-[13px]"
+        <GlassPanel
+          revealIndex={3}
+          revealState={revealState}
+          outerClassName="flex-1 min-h-0"
+          className="rounded-2xl px-4 py-[15px] overflow-y-auto space-y-[13px]"
         >
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-bold text-slate-900">詳細設定</h2>
@@ -726,10 +737,13 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               />
             </div>
           </div>
-        </div>
+        </GlassPanel>
 
         {/* 3. Existing Calibration Data (1-row independent bar) */}
-        <div
+        <GlassPanel
+          revealIndex={4}
+          revealState={revealState}
+          outerClassName="shrink-0"
           onDragOver={(e) => {
             e.preventDefault();
             setImportDrag(true);
@@ -748,9 +762,8 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               void handleImport(f.path);
             }
           }}
-          style={{ "--reveal-index": 4 } as React.CSSProperties}
           className={[
-            "animate-box-reveal glass-panel rounded-2xl px-4 py-2.5 shrink-0 flex items-center gap-2.5 transition-colors duration-150",
+            "rounded-2xl px-4 py-2.5 flex items-center gap-2.5 transition-colors duration-150",
             importDrag ? "ring-2 ring-blue-500/60 bg-blue-50/70" : "",
           ].join(" ")}
         >
@@ -790,12 +803,14 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
           >
             読込
           </button>
-        </div>
+        </GlassPanel>
 
         {/* 4. Run Controls + Progress Bar */}
-        <div
-          style={{ "--reveal-index": 5 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl p-4 shrink-0 flex flex-col justify-between gap-2.5"
+        <GlassPanel
+          revealIndex={5}
+          revealState={revealState}
+          outerClassName="shrink-0"
+          className="rounded-2xl p-4 flex flex-col justify-between gap-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <SegmentedSwitch
@@ -871,7 +886,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               />
             </div>
           </div>
-        </div>
+        </GlassPanel>
       </div>
     </div>
   );

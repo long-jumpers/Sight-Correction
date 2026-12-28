@@ -10,6 +10,8 @@ import {
 import { MeasureSegment, preloadMeasureImage } from "../components/MeasureCanvas";
 import { MeasureModal } from "../components/MeasureModal";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
+import { GlassPanel } from "../components/GlassPanel";
+import { useStagedReveal } from "../hooks/useStagedReveal";
 
 interface CompletionPageProps {
   completion: HomographyCompletion;
@@ -60,6 +62,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
   const [previewUrl, setPreviewUrl] = useState(completion.warped_preview_url || "");
   const [warpedScale, setWarpedScale] = useState(completion.diagnostics?.warped_scale ?? null);
   const [measureOpen, setMeasureOpen] = useState(false);
+  const revealState = useStagedReveal();
 
   useEffect(() => {
     setPreviewUrl(completion.warped_preview_url || "");
@@ -162,9 +165,11 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
       {/* Left Column (1): Top Preview & Measure Controls | Bottom Output Files (2 files, compact) */}
       <div className="min-h-0 flex flex-col gap-4">
         {/* Top Left: Warped Preview + Test Image Drop + Distance Measure Button */}
-        <div
-          style={{ "--reveal-index": 0 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 flex flex-col gap-2.5"
+        <GlassPanel
+          revealIndex={0}
+          revealState={revealState}
+          outerClassName="flex-1 min-h-0"
+          className="rounded-2xl p-4 flex flex-col gap-2.5"
         >
           <div className="flex items-center justify-between gap-2 shrink-0">
             <h2 className="text-[14px] font-bold text-slate-900 truncate">
@@ -252,12 +257,14 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
             <Ruler className="w-3.5 h-3.5 text-blue-600" />
             2点間の距離を計測
           </button>
-        </div>
+        </GlassPanel>
 
         {/* Bottom Left: Output Files (2 files, compact) */}
-        <div
-          style={{ "--reveal-index": 1 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl p-4 shrink-0 flex flex-col gap-2.5"
+        <GlassPanel
+          revealIndex={1}
+          revealState={revealState}
+          outerClassName="shrink-0"
+          className="rounded-2xl p-4 flex flex-col gap-2.5"
         >
           <div className="flex items-center justify-between shrink-0">
             <h2 className="text-[14px] font-bold text-slate-900">出力ファイル</h2>
@@ -308,15 +315,17 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
             <FolderOpen className="w-3.5 h-3.5" />
             保存フォルダを開く
           </button>
-        </div>
+        </GlassPanel>
       </div>
 
       {/* Right Column (2): Homography Evaluation (top) + Matrix H (middle) + Actions (bottom) */}
       <div className="min-h-0 flex flex-col gap-[13px]">
         {/* Top Right: Homography Evaluation (6 cards) */}
-        <div
-          style={{ "--reveal-index": 2 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto flex flex-col gap-3"
+        <GlassPanel
+          revealIndex={2}
+          revealState={revealState}
+          outerClassName="flex-1 min-h-0"
+          className="rounded-2xl p-4 overflow-y-auto flex flex-col gap-3"
         >
           <div className="flex items-center justify-between gap-3 shrink-0">
             <h2 className="text-[14px] font-bold text-slate-900">ホモグラフィ変換の評価</h2>
@@ -476,12 +485,14 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
               </div>
             </div>
           </div>
-        </div>
+        </GlassPanel>
 
         {/* Middle Right: Transformation Matrix H */}
-        <div
-          style={{ "--reveal-index": 3 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl p-4 shrink-0"
+        <GlassPanel
+          revealIndex={3}
+          revealState={revealState}
+          outerClassName="shrink-0"
+          className="rounded-2xl p-4"
         >
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-bold text-slate-900">変換行列 H（3 × 3）</h2>
@@ -501,12 +512,14 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
           <pre className="mt-2.5 rounded-xl glass-subtle px-4 py-3 text-[13px] font-mono tabular-nums text-slate-900 overflow-x-auto">
             {completion.matrix_text}
           </pre>
-        </div>
+        </GlassPanel>
 
         {/* Bottom Right: Navigation Actions */}
-        <div
-          style={{ "--reveal-index": 4 } as React.CSSProperties}
-          className="animate-box-reveal glass-panel rounded-2xl px-4 py-3 shrink-0 flex items-center justify-between"
+        <GlassPanel
+          revealIndex={4}
+          revealState={revealState}
+          outerClassName="shrink-0"
+          className="rounded-2xl px-4 py-3 flex items-center justify-between"
         >
           <button
             type="button"
@@ -524,7 +537,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
               四隅をやり直す
             </button>
           )}
-        </div>
+        </GlassPanel>
       </div>
 
       {canMeasure && warpedScale && (
