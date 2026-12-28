@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Film, FolderOpen, Image as ImageIcon } from "lucide-react";
 import {
   CalibrationResult,
   DiagnosticStatus,
   HomographyForm,
+  VideoPickerSession,
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
@@ -98,7 +99,47 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
   const [savingUndistorted, setSavingUndistorted] = useState(false);
   const [dragImage, setDragImage] = useState(false);
   const [framePickerOpen, setFramePickerOpen] = useState(false);
+  const [videoSession, setVideoSession] = useState<VideoPickerSession | null>(null);
+  const preloadSeqRef = useRef(0);
+  const lastPreloadedPathRef = useRef("");
   const currentFrameIndex = Math.max(0, Math.round(Number(homography.frame_index) || 0));
+
+  const triggerVideoPreload = useCallback((rawPath: string) => {
+    const trimmed = rawPath.trim();
+    if (!trimmed || !isVideoFilePath(trimmed)) {
+      lastPreloadedPathRef.current = "";
+      preloadSeqRef.current += 1;
+      setVideoSession(null);
+      return;
+    }
+    const norm = trimmed.replace(/\//g, "\\").toLowerCase();
+    if (norm === lastPreloadedPathRef.current) {
+      return;
+    }
+    lastPreloadedPathRef.current = norm;
+    const seq = ++preloadSeqRef.current;
+    void waitForApi()
+      .then((api) => api.prepare_video_picker(trimmed))
+      .then((res) => {
+        if (preloadSeqRef.current !== seq) return;
+        if (res.ok && res.token && res.stream_url) {
+          setVideoSession(res as VideoPickerSession);
+        } else {
+          if (lastPreloadedPathRef.current === norm) {
+            lastPreloadedPathRef.current = "";
+          }
+          setVideoSession(null);
+        }
+      })
+      .catch(() => {
+        if (lastPreloadedPathRef.current === norm) {
+          lastPreloadedPathRef.current = "";
+        }
+        if (preloadSeqRef.current === seq) {
+          setVideoSession(null);
+        }
+      });
+  }, []);
   const [preview, setPreview] = useState<RefPreviewInfo | null>(
     () => refPreviewCache.get(`${homography.image.trim()}::${currentFrameIndex}`) ?? null
   );
@@ -175,6 +216,10 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
   }, [homography.image, currentFrameIndex, onChangeHomography]);
 
   useEffect(() => {
+    triggerVideoPreload(homography.image);
+  }, [homography.image, triggerVideoPreload]);
+
+  useEffect(() => {
     if (!dropEnabled || framePickerOpen) return;
     return subscribeFileDrops((paths) => {
       for (const p of paths) {
@@ -182,6 +227,12 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
         if (ALL_MEDIA_EXTS.some((ext) => low.endsWith(ext))) {
           setMismatch(null);
           setFramePickerOpen(false);
+          if (isVideoFilePath(p)) {
+            triggerVideoPreload(p);
+          } else {
+            preloadSeqRef.current += 1;
+            setVideoSession(null);
+          }
           onChangeHomography({ image: p, frame_index: 0 });
           return;
         }
@@ -191,7 +242,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
         "warning"
       );
     });
-  }, [dropEnabled, framePickerOpen, onChangeHomography, onNotify]);
+  }, [dropEnabled, framePickerOpen, onChangeHomography, onNotify, triggerVideoPreload]);
 
   const handlePickImage = async () => {
     const api = await waitForApi();
@@ -203,6 +254,12 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
     if (!res.cancelled && res.path) {
       setMismatch(null);
       setFramePickerOpen(false);
+      if (isVideoFilePath(res.path)) {
+        triggerVideoPreload(res.path);
+      } else {
+        preloadSeqRef.current += 1;
+        setVideoSession(null);
+      }
       onChangeHomography({ image: res.path, frame_index: 0 });
     }
   };
@@ -372,6 +429,12 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
                 }
                 setMismatch(null);
                 setFramePickerOpen(false);
+                if (isVideoFilePath(f.path)) {
+                  triggerVideoPreload(f.path);
+                } else {
+                  preloadSeqRef.current += 1;
+                  setVideoSession(null);
+                }
                 onChangeHomography({ image: f.path, frame_index: 0 });
               }
             }}
@@ -869,6 +932,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
         initialFrameCount={preview?.frameCount ?? 0}
         initialFps={preview?.fps ?? 0}
         initialPreviewUrl={preview?.url ?? ""}
+        preloadedSession={videoSession}
         onConfirm={(nextIdx) => {
           setMismatch(null);
           onChangeHomography({ frame_index: nextIdx });

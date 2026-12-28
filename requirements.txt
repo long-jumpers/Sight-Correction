@@ -2,3 +2,5 @@ numpy>=1.24
 opencv-contrib-python>=4.7
 pywebview>=6.0
 requests>=2.31
+static-ffmpeg>=2.7
+av>=13.0

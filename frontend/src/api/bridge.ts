@@ -229,6 +229,44 @@ export interface OutputConflictCheckResponse {
   next_files: string[];
 }
 
+export interface VideoPickerSession {
+  file_path: string;
+  file_name: string;
+  width: number;
+  height: number;
+  fps: number;
+  fps_str: string;
+  duration_sec: number;
+  frame_count: number;
+  codec_name: string;
+  has_audio?: boolean;
+  token: string;
+  scrub_step: number;
+  video_url: string;
+  audio_url?: string;
+  stream_url: string;
+  frame_url_template: string;
+  prefetch_url_template: string;
+  fine_url_template: string;
+  batch_url_template?: string;
+  stride_url_template?: string;
+  drag_map_url: string;
+  stats_url_template?: string;
+}
+
+export interface CacheStats {
+  scrubCount: number;
+  scrubTotal: number;
+  scrubStep: number;
+  fineCount: number;
+  dragCount: number;
+  totalFrames: number;
+  ramBytes: number;
+  hwAccel: string;
+  lastError?: string;
+  cachedRanges: Array<[number, number]>;
+}
+
 export interface CalibrationEvent {
   type: "progress" | "log" | "done" | "cancelled" | "error";
   progress?: {
@@ -285,6 +323,9 @@ type PyWebViewApi = {
     duration_sec?: number;
     preview_url?: string;
   }>;
+  prepare_video_picker: (
+    video_path_str: string
+  ) => Promise<{ ok: boolean; error?: string } & Partial<VideoPickerSession>>;
   preview_video_frame: (
     video_path_str: string,
     frame_index?: number

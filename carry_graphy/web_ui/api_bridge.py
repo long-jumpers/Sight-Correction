@@ -112,6 +112,7 @@ from ..paths import APP_DIR, DEFAULT_RESULTS_DIR
 from .colab_cli_launcher import SUPPORTED_RUNTIMES, ColabCliLauncher
 from .colab_client import ColabCancelledError, ColabClient
 from .image_server import ImageServer
+from .video_media_server import VideoMediaServer, probe_video_metadata
 
 
 def _derive_homography_output_dir(location: Path, *, is_file: bool = False) -> Path:
@@ -330,6 +331,7 @@ class CarryGraphyApi:
     ) -> None:
         self.settings_store = settings_store or SettingsStore()
         self.image_server = image_server or ImageServer()
+        self.video_media_server = VideoMediaServer()
         self._window: Any = None
 
         self._lock = threading.Lock()
@@ -720,6 +722,50 @@ class CarryGraphyApi:
             "preview_url": preview_url,
         }
 
+    def prepare_video_picker(self, video_path_str: str) -> dict[str, Any]:
+        _ensure_heavy_imports()
+        raw_path = str(video_path_str or "").strip()
+        if not raw_path:
+            return {"ok": False, "error": "動画パスが空です。"}
+        video_path = Path(raw_path)
+        if not video_path.is_file():
+            return {"ok": False, "error": f"動画ファイルが見つかりません: {video_path}"}
+        if video_path.suffix.lower() not in VIDEO_EXTENSIONS:
+            return {"ok": False, "error": f"対応していない動画形式です: {video_path.suffix}"}
+        try:
+            info = probe_video_metadata(str(video_path))
+            token = self.video_media_server.register_video(
+                info["file_path"],
+                total_frames=int(info["total_frames"]),
+                fps=float(info["fps"]),
+                fps_str=str(info["fps_str"]),
+                width=int(info["width"]),
+                height=int(info["height"]),
+                codec_name=str(info["codec_name"]),
+                has_audio=bool(info.get("has_audio", False)),
+                audio_codec=str(info.get("audio_codec", "")),
+            )
+            cache = self.video_media_server.get_cache(token)
+            urls = self.video_media_server.get_session_urls(token)
+            return {
+                "ok": True,
+                "file_path": info["file_path"],
+                "file_name": info["file_name"],
+                "width": int(info["width"]),
+                "height": int(info["height"]),
+                "fps": float(info["fps"]),
+                "fps_str": str(info["fps_str"]),
+                "duration_sec": float(info["duration"]),
+                "frame_count": int(info["total_frames"]),
+                "codec_name": str(info["codec_name"]),
+                "has_audio": bool(info.get("has_audio", False)),
+                "token": token,
+                "scrub_step": int(cache.scrub_step if cache is not None else 1),
+                **urls,
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     def preview_video_frame(
         self,
         video_path_str: str,
@@ -962,6 +1008,7 @@ class CarryGraphyApi:
 
         if exec_mode in {"colab_ssh", "colab_notebook"}:
             def _colab_worker() -> None:
+                self.video_media_server.pause_all()
                 try:
                     if exec_mode == "colab_ssh":
                         status = self._colab_launcher.ensure_started(
@@ -1019,6 +1066,7 @@ class CarryGraphyApi:
                 except Exception as exc:
                     self._emit_event("pywebview:calibration", {"type": "error", "error": str(exc)})
                 finally:
+                    self.video_media_server.resume_all()
                     with self._lock:
                         self._colab_thread = None
 
@@ -1031,6 +1079,7 @@ class CarryGraphyApi:
         command = build_worker_command(config)
 
         def _worker() -> None:
+            self.video_media_server.pause_all()
             try:
                 worker_env = os.environ.copy()
                 worker_env["PYTHONUTF8"] = "1"
@@ -1115,6 +1164,8 @@ class CarryGraphyApi:
                     self._emit_event("pywebview:calibration", {"type": "cancelled"})
                 else:
                     self._emit_event("pywebview:calibration", {"type": "error", "error": str(exc)})
+            finally:
+                self.video_media_server.resume_all()
 
         threading.Thread(target=_worker, daemon=True, name="CalibrationRunner").start()
         return {"ok": True}
@@ -1707,5 +1758,6 @@ class CarryGraphyApi:
     def shutdown(self) -> None:
         self.cancel_calibration()
         self._video_session.close()
+        self.video_media_server.stop()
         self._colab_launcher.shutdown()
         self.image_server.stop()

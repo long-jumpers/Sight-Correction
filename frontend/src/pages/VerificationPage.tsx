@@ -20,6 +20,7 @@ import {
 import {
   DiagnosticStatus,
   VerifyHomographyData,
+  VideoPickerSession,
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
@@ -123,6 +124,50 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   const [dragOverCanvas, setDragOverCanvas] = useState(false);
   const [dragOverDataModal, setDragOverDataModal] = useState(false);
   const [framePickerOpen, setFramePickerOpen] = useState(false);
+  const [videoSession, setVideoSession] = useState<VideoPickerSession | null>(null);
+  const preloadSeqRef = useRef(0);
+  const lastPreloadedPathRef = useRef("");
+
+  const triggerVideoPreload = useCallback((rawPath: string) => {
+    const trimmed = rawPath.trim();
+    if (!trimmed || !isVideoFilePath(trimmed)) {
+      lastPreloadedPathRef.current = "";
+      preloadSeqRef.current += 1;
+      setVideoSession(null);
+      return;
+    }
+    const norm = trimmed.replace(/\//g, "\\").toLowerCase();
+    if (norm === lastPreloadedPathRef.current) {
+      return;
+    }
+    lastPreloadedPathRef.current = norm;
+    const seq = ++preloadSeqRef.current;
+    void waitForApi()
+      .then((api) => api.prepare_video_picker(trimmed))
+      .then((res) => {
+        if (preloadSeqRef.current !== seq) return;
+        if (res.ok && res.token && res.stream_url) {
+          setVideoSession(res as VideoPickerSession);
+        } else {
+          if (lastPreloadedPathRef.current === norm) {
+            lastPreloadedPathRef.current = "";
+          }
+          setVideoSession(null);
+        }
+      })
+      .catch(() => {
+        if (lastPreloadedPathRef.current === norm) {
+          lastPreloadedPathRef.current = "";
+        }
+        if (preloadSeqRef.current === seq) {
+          setVideoSession(null);
+        }
+      });
+  }, []);
+
+  useEffect(() => {
+    triggerVideoPreload(state.imagePath);
+  }, [state.imagePath, triggerVideoPreload]);
   const [dataModalPhase, setDataModalPhase] = useState<"closed" | "opening" | "open" | "closing">(
     "closed"
   );
@@ -274,6 +319,12 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
     async (rawPath: string, frameIndex = 0, options?: { preserveSegments?: boolean }) => {
       const trimmed = rawPath.trim();
       if (!trimmed) return;
+      if (isVideoFilePath(trimmed)) {
+        triggerVideoPreload(trimmed);
+      } else {
+        preloadSeqRef.current += 1;
+        setVideoSession(null);
+      }
       const safeFrame = Math.max(0, Math.round(Number.isFinite(frameIndex) ? frameIndex : 0));
       if (!stateRef.current.data) {
         onChangeState((prev) => ({
@@ -326,7 +377,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
         setApplyingImg(false);
       }
     },
-    [onChangeState, onNotify]
+    [onChangeState, onNotify, triggerVideoPreload]
   );
 
   const loadBundle = useCallback(
@@ -1719,6 +1770,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
         initialFrameIndex={currentFrameIndex}
         initialFrameCount={state.mediaMeta?.frameCount ?? 0}
         initialFps={state.mediaMeta?.fps ?? 0}
+        preloadedSession={videoSession}
         onConfirm={(nextIdx) => {
           setFramePickerOpen(false);
           void applyImage(state.imagePath, nextIdx, { preserveSegments: true });
