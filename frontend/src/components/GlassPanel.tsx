@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useGlassBackdropSync } from "../hooks/useGlassBackdropSync";
 import { RevealState } from "../hooks/useStagedReveal";
+import { scheduleGlassBackdropSync } from "../utils/glassBackdropSync";
 
 const REVEAL_DURATION_MS = 380;
 const REVEAL_STEP_MS = 95;
@@ -10,6 +11,7 @@ export interface RevealBoxProps {
   revealState: RevealState;
   className?: string;
   style?: React.CSSProperties;
+  onRevealDone?: () => void;
   children: React.ReactNode;
 }
 
@@ -23,29 +25,40 @@ export const RevealBox: React.FC<RevealBoxProps> = ({
   revealState,
   className = "",
   style,
+  onRevealDone,
   children,
 }) => {
   const [done, setDone] = useState(revealState === "done");
+  const doneNotifiedRef = useRef(false);
+
+  const markDone = useCallback(() => {
+    setDone(true);
+    if (!doneNotifiedRef.current) {
+      doneNotifiedRef.current = true;
+      onRevealDone?.();
+    }
+  }, [onRevealDone]);
 
   useEffect(() => {
     if (revealState === "done") {
-      setDone(true);
+      markDone();
       return;
     }
     if (revealState === "active") {
       const safetyMs = REVEAL_DURATION_MS + revealIndex * REVEAL_STEP_MS + 140;
-      const timer = window.setTimeout(() => {
-        setDone(true);
-      }, safetyMs);
+      const timer = window.setTimeout(markDone, safetyMs);
       return () => window.clearTimeout(timer);
     }
-  }, [revealState, revealIndex]);
+  }, [revealState, revealIndex, markDone]);
 
-  const handleAnimationEnd = useCallback((e: React.AnimationEvent<HTMLDivElement>) => {
-    if (e.target === e.currentTarget) {
-      setDone(true);
-    }
-  }, []);
+  const handleAnimationEnd = useCallback(
+    (e: React.AnimationEvent<HTMLDivElement>) => {
+      if (e.target === e.currentTarget) {
+        markDone();
+      }
+    },
+    [markDone]
+  );
 
   const effectiveState: RevealState = done ? "done" : revealState;
 
@@ -76,9 +89,12 @@ export interface GlassPanelProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 /**
- * Cached-blur glass panel.
- * When `revealIndex` is provided, automatically separates the outer animation layer
- * (`RevealBox`) from the inner static paint layer (`.glass-panel`).
+ * Two-layer cached-blur glass panel:
+ * - `.glass-bg` (parent): non-scrolling blurred backdrop image + box-shadow
+ * - `.glass-surface` (child): translucent white fill, hover/drag/warning tints, border, UI
+ *
+ * When `revealIndex` is provided, wraps both in `RevealBox` so animation properties
+ * stay strictly separated from panel paint layers.
  */
 export const GlassPanel: React.FC<GlassPanelProps> = ({
   revealIndex,
@@ -89,15 +105,19 @@ export const GlassPanel: React.FC<GlassPanelProps> = ({
   children,
   ...rest
 }) => {
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  useGlassBackdropSync(panelRef, revealState);
+  const bgRef = useRef<HTMLDivElement | null>(null);
+  useGlassBackdropSync(bgRef, revealState);
 
-  const panelNode = (
+  const handleRevealDone = useCallback(() => {
+    scheduleGlassBackdropSync();
+  }, []);
+
+  const isAnimated = revealIndex !== undefined && revealState !== undefined;
+  const surfaceNode = (
     <div
-      ref={panelRef}
       className={[
-        "glass-panel",
-        revealIndex !== undefined && revealState !== undefined ? "w-full h-full" : "",
+        "glass-surface",
+        isAnimated ? "w-full h-full" : "",
         className,
       ]
         .filter(Boolean)
@@ -108,19 +128,34 @@ export const GlassPanel: React.FC<GlassPanelProps> = ({
     </div>
   );
 
-  if (revealIndex !== undefined && revealState !== undefined) {
+  const bgNode = (
+    <div
+      ref={bgRef}
+      className={[
+        "glass-bg rounded-2xl",
+        isAnimated ? "w-full h-full" : outerClassName,
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      style={isAnimated ? undefined : outerStyle}
+    >
+      {surfaceNode}
+    </div>
+  );
+
+  if (isAnimated) {
     return (
       <RevealBox
         revealIndex={revealIndex}
         revealState={revealState}
         className={outerClassName}
         style={outerStyle}
+        onRevealDone={handleRevealDone}
       >
-        {panelNode}
+        {bgNode}
       </RevealBox>
     );
   }
 
-  return panelNode;
+  return bgNode;
 };
-

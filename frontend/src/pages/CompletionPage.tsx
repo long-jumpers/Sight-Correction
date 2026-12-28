@@ -325,8 +325,9 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
           revealIndex={2}
           revealState={revealState}
           outerClassName="flex-1 min-h-0"
-          className="rounded-2xl p-4 overflow-y-auto flex flex-col gap-3"
+          className="rounded-2xl overflow-hidden"
         >
+          <div className="h-full w-full p-4 overflow-y-auto flex flex-col gap-3">
           <div className="flex items-center justify-between gap-3 shrink-0">
             <h2 className="text-[14px] font-bold text-slate-900">ホモグラフィ変換の評価</h2>
           </div>
@@ -484,6 +485,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
                 向き・ねじれ・発散チェック
               </div>
             </div>
+          </div>
           </div>
         </GlassPanel>
 

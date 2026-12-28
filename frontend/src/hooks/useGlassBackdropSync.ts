@@ -1,9 +1,12 @@
 import { useLayoutEffect, RefObject } from "react";
+import {
+  registerGlassBackdropElement,
+  scheduleGlassBackdropSync,
+} from "../utils/glassBackdropSync";
 
 /**
- * Syncs an element's viewport offset into CSS variables (`--glass-bg-x`, `--glass-bg-y`)
- * so `.glass-panel` can sample the exact region of the cached blurred backdrop image
- * without relying on `background-attachment: fixed` (which breaks under ancestor transforms).
+ * Registers an element with the centralized glass backdrop coordinate coordinator.
+ * No per-panel ResizeObserver or window listeners are created.
  */
 export function useGlassBackdropSync(
   ref: RefObject<HTMLElement | null>,
@@ -12,35 +15,11 @@ export function useGlassBackdropSync(
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    return registerGlassBackdropElement(el);
+  }, [ref]);
 
-    const update = () => {
-      const node = ref.current;
-      if (!node) return;
-      const rect = node.getBoundingClientRect();
-      node.style.setProperty("--glass-bg-x", `${-rect.left}px`);
-      node.style.setProperty("--glass-bg-y", `${-rect.top}px`);
-    };
-
-    update();
-
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(update);
-      ro.observe(el);
-      if (el.parentElement) {
-        ro.observe(el.parentElement);
-      }
-    }
-
-    const onUpdated = () => update();
-    window.addEventListener("resize", onUpdated, { passive: true });
-    window.addEventListener("glass-backdrop-updated", onUpdated);
-
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", onUpdated);
-      window.removeEventListener("glass-backdrop-updated", onUpdated);
-    };
-  }, [ref, syncKey]);
+  useLayoutEffect(() => {
+    if (syncKey === undefined) return;
+    scheduleGlassBackdropSync();
+  }, [syncKey]);
 }
-

@@ -525,8 +525,9 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
           revealIndex={3}
           revealState={revealState}
           outerClassName="flex-1 min-h-0"
-          className="rounded-2xl px-4 py-[15px] overflow-y-auto space-y-[13px]"
+          className="rounded-2xl overflow-hidden"
         >
+          <div className="h-full w-full px-4 py-[15px] overflow-y-auto space-y-[13px]">
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-bold text-slate-900">詳細設定</h2>
             <span className="text-[11px] text-slate-500">ArUco 辞書・ボード仕様・解析変域</span>
@@ -736,6 +737,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
                 className="rounded-lg bg-white/80 border border-white px-2 py-1 text-[12px] font-mono tabular-nums text-right text-slate-900 disabled:opacity-55"
               />
             </div>
+          </div>
           </div>
         </GlassPanel>
 

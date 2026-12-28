@@ -26,8 +26,8 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
   onOpenBoardModal,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const verifyBtnRef = useRef<HTMLButtonElement | null>(null);
-  const boardBtnRef = useRef<HTMLButtonElement | null>(null);
+  const verifyBtnRef = useRef<HTMLDivElement | null>(null);
+  const boardBtnRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const hasMeasuredRef = useRef(false);
   useGlassBackdropSync(trackRef);
@@ -129,27 +129,29 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
       </div>
 
       <div className="shrink-0 flex items-center gap-2">
-        <button
-          ref={verifyBtnRef}
-          type="button"
-          onClick={onOpenVerifyPage}
-          title="既存の統合ファイル（.npz）で変換・実寸距離を確認"
-          className="glass-panel rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80"
-        >
-          <Ruler className="w-4 h-4 text-blue-600" />
-          実寸計測・確認
-        </button>
+        <div ref={verifyBtnRef as React.RefObject<HTMLDivElement>} className="glass-bg rounded-2xl">
+          <button
+            type="button"
+            onClick={onOpenVerifyPage}
+            title="既存の統合ファイル（.npz）で変換・実寸距離を確認"
+            className="glass-surface rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80"
+          >
+            <Ruler className="w-4 h-4 text-blue-600" />
+            実寸計測・確認
+          </button>
+        </div>
 
-        <button
-          ref={boardBtnRef}
-          type="button"
-          onClick={onOpenBoardModal}
-          title="ChArUco ボード作成ツールを開く"
-          className="glass-panel rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80"
-        >
-          <Grid className="w-4 h-4 text-blue-600" />
-          ボード作成
-        </button>
+        <div ref={boardBtnRef as React.RefObject<HTMLDivElement>} className="glass-bg rounded-2xl">
+          <button
+            type="button"
+            onClick={onOpenBoardModal}
+            title="ChArUco ボード作成ツールを開く"
+            className="glass-surface rounded-2xl px-4 py-3 inline-flex items-center gap-2 text-[13px] font-semibold text-slate-800 hover:bg-white/80"
+          >
+            <Grid className="w-4 h-4 text-blue-600" />
+            ボード作成
+          </button>
+        </div>
       </div>
     </header>
   );

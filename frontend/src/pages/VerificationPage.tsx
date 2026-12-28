@@ -176,6 +176,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   );
   const revealState = useStagedReveal();
   const emptyCanvasRef = useRef<HTMLDivElement | null>(null);
+  const dataTriggerBgRef = useRef<HTMLDivElement | null>(null);
   const [diagModal, setDiagModal] = useState<"none" | "homography" | "calibration">("none");
   const lastDiagModalRef = useRef<"homography" | "calibration">("homography");
   if (diagModal !== "none") {
@@ -198,7 +199,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
   const itemRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const dockRef = useRef<HTMLDivElement | null>(null);
   const dataTriggerRef = useRef<HTMLButtonElement | null>(null);
-  useGlassBackdropSync(dataTriggerRef, revealState);
+  useGlassBackdropSync(dataTriggerBgRef, revealState);
   useGlassBackdropSync(emptyCanvasRef, revealState);
   const dataModalRef = useRef<HTMLDivElement | null>(null);
   const morphSourceRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(
@@ -888,12 +889,13 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
                   dataTriggerHidden ? "opacity-0 pointer-events-none" : "opacity-100",
                 ].join(" ")}
               >
-                <button
-                  ref={dataTriggerRef}
-                  type="button"
-                  onClick={openDataModal}
-                  className="btn-compact w-full text-left glass-panel rounded-2xl p-3.5 hover:bg-white/80 space-y-2 group"
-                >
+                <div ref={dataTriggerBgRef} className="glass-bg rounded-2xl">
+                  <button
+                    ref={dataTriggerRef}
+                    type="button"
+                    onClick={openDataModal}
+                    className="btn-compact w-full text-left glass-surface rounded-2xl p-3.5 hover:bg-white/80 space-y-2 group"
+                  >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <FolderOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
@@ -954,7 +956,8 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
                       )}
                     </div>
                   </div>
-                </button>
+                  </button>
+                </div>
               </RevealBox>
             </div>
           </div>

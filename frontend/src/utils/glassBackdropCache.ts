@@ -1,7 +1,7 @@
 /**
  * Pre-renders the fixed pastel gradient + 3 blurred light orbs + panel blur(14px)
- * into a single cached offscreen canvas image so `.glass-panel` surfaces can sample
- * it via CSS background positioning instead of running per-panel `backdrop-filter`.
+ * into a single cached offscreen canvas image so `.glass-bg` / `.glass-panel` surfaces
+ * can sample it via CSS background positioning instead of running per-panel `backdrop-filter`.
  */
 
 const BLUR_SCALE = 0.25; // Low-frequency pastel gradient: 1/4 res uses 1/16 memory & CPU
@@ -14,6 +14,7 @@ let initialized = false;
 let resizeTimer: number | null = null;
 let lastWidth = 0;
 let lastHeight = 0;
+let renderSeq = 0;
 
 function drawOrb(
   ctx: CanvasRenderingContext2D,
@@ -32,20 +33,36 @@ function drawOrb(
   ctx.fill();
 }
 
+function applyBackdropVars(url: string, width: number, height: number, isObjectUrl: boolean): void {
+  const root = document.documentElement;
+  const prevObjectUrl = currentObjectUrl;
+
+  root.style.setProperty("--glass-bg-image", `url("${url}")`);
+  root.style.setProperty("--glass-bg-w", `${width}px`);
+  root.style.setProperty("--glass-bg-h", `${height}px`);
+  root.classList.add("has-glass-bg-cache");
+
+  currentObjectUrl = isObjectUrl ? url : null;
+  if (prevObjectUrl && prevObjectUrl !== currentObjectUrl) {
+    URL.revokeObjectURL(prevObjectUrl);
+  }
+  window.dispatchEvent(new CustomEvent("glass-backdrop-updated"));
+}
+
 function renderGlassBackdrop(width: number, height: number): void {
   if (typeof document === "undefined" || width <= 0 || height <= 0) return;
 
+  const seq = ++renderSeq;
   const cw = Math.max(1, Math.round(width * BLUR_SCALE));
   const ch = Math.max(1, Math.round(height * BLUR_SCALE));
 
-  // Layer 1: base linear gradient (matches html/body/#root in index.css)
   const outCanvas = document.createElement("canvas");
   outCanvas.width = cw;
   outCanvas.height = ch;
   const outCtx = outCanvas.getContext("2d");
   if (!outCtx) return;
 
-  // CSS `linear-gradient(135deg, ...)` goes from top-left to bottom-right
+  // Layer 1: base linear gradient (matches html/body/#root in index.css)
   const angleRad = (135 * Math.PI) / 180;
   const sinA = Math.sin(angleRad);
   const cosA = -Math.cos(angleRad);
@@ -66,49 +83,34 @@ function renderGlassBackdrop(width: number, height: number): void {
   outCtx.fillRect(0, 0, cw, ch);
 
   // Layer 2: 3 fixed pastel orbs matching App.tsx
-  // - -top-24 (-96px) -left-20 (-80px) w-[440px] h-[440px] bg-sky-300/45
-  // - top-1/3 right-[-80px] w-[480px] h-[480px] bg-indigo-300/40
-  // - -bottom-28 (-112px) left-1/3 w-[420px] h-[420px] bg-pink-200/45
   const blurRadius = COMBINED_BLUR_PX * BLUR_SCALE;
   outCtx.save();
   if ("filter" in outCtx) {
     outCtx.filter = `blur(${blurRadius.toFixed(2)}px)`;
   }
 
-  // Tailwind v3 palette colors:
-  // sky-300: #7dd3fc (125, 211, 252), 0.45
-  // indigo-300: #a5b4fc (165, 180, 252), 0.40
-  // pink-200: #fbcfe8 (251, 207, 232), 0.45
   drawOrb(outCtx, -80, -96, 440, "rgba(125, 211, 252, 0.45)", BLUR_SCALE);
   drawOrb(outCtx, width + 80 - 480, height / 3, 480, "rgba(165, 180, 252, 0.40)", BLUR_SCALE);
   drawOrb(outCtx, width / 3, height + 112 - 420, 420, "rgba(251, 207, 232, 0.45)", BLUR_SCALE);
   outCtx.restore();
 
-  const applyVars = (url: string, revokePrev: boolean) => {
-    const root = document.documentElement;
-    root.style.setProperty("--glass-bg-image", `url("${url}")`);
-    root.style.setProperty("--glass-bg-w", `${width}px`);
-    root.style.setProperty("--glass-bg-h", `${height}px`);
-    root.classList.add("has-glass-bg-cache");
+  // Preferred path: async toBlob() avoids blocking main thread with Base64 encoding
+  if (typeof outCanvas.toBlob === "function") {
+    outCanvas.toBlob((blob) => {
+      if (!blob || seq !== renderSeq) return;
+      const url = URL.createObjectURL(blob);
+      applyBackdropVars(url, width, height, true);
+    }, "image/png");
+    return;
+  }
 
-    if (revokePrev && currentObjectUrl && currentObjectUrl !== url) {
-      URL.revokeObjectURL(currentObjectUrl);
-    }
-    currentObjectUrl = revokePrev ? url : null;
-  };
-
-  // Synchronous data URL guarantees first paint has the cached texture with zero flicker
   try {
     const dataUrl = outCanvas.toDataURL("image/png");
-    applyVars(dataUrl, false);
-  } catch {
-    if (typeof outCanvas.toBlob === "function") {
-      outCanvas.toBlob((blob) => {
-        if (!blob) return;
-        const url = URL.createObjectURL(blob);
-        applyVars(url, true);
-      }, "image/png");
+    if (seq === renderSeq) {
+      applyBackdropVars(dataUrl, width, height, false);
     }
+  } catch {
+    // Keep existing CSS fallback color silently
   }
 }
 
@@ -138,7 +140,6 @@ export function initGlassBackdropCache(): () => void {
     resizeTimer = window.setTimeout(() => {
       resizeTimer = null;
       update(false);
-      window.dispatchEvent(new CustomEvent("glass-backdrop-updated"));
     }, 120);
   };
 
@@ -151,4 +152,3 @@ export function initGlassBackdropCache(): () => void {
     }
   };
 }
-

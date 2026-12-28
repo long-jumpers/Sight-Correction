@@ -26,12 +26,41 @@
 }
 
 /* Light Glassmorphism surfaces (uses pre-blurred cached backdrop when available) */
-.glass-panel {
-  background: rgba(255, 255, 255, 0.58);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.78);
-  box-shadow: 0 8px 32px rgba(31, 38, 135, 0.09);
+@layer components {
+  .glass-panel {
+    background: rgba(255, 255, 255, 0.58);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.78);
+    box-shadow: 0 8px 32px rgba(31, 38, 135, 0.09);
+  }
+
+  /* Two-layer cached glass: outer .glass-bg holds the blurred image & shadow,
+     inner .glass-surface holds translucent white / hover / drag / warning tint & border. */
+  .glass-bg {
+    border-radius: 1rem;
+    box-shadow: 0 8px 32px rgba(31, 38, 135, 0.09);
+  }
+
+  .glass-surface {
+    background-color: rgba(255, 255, 255, 0.58);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255, 255, 255, 0.78);
+    border-radius: inherit;
+  }
+}
+
+.has-glass-bg-cache .glass-bg {
+  background-image: var(--glass-bg-image);
+  background-repeat: no-repeat;
+  background-size: var(--glass-bg-w, 100vw) var(--glass-bg-h, 100vh);
+  background-position: var(--glass-bg-x, 0px) var(--glass-bg-y, 0px);
+}
+
+.has-glass-bg-cache .glass-surface {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .has-glass-bg-cache .glass-panel {

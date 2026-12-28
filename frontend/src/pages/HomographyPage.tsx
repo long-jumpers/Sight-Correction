@@ -622,8 +622,9 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
             revealIndex={3}
             revealState={revealState}
             outerClassName="flex-1 min-h-0"
-            className="rounded-2xl p-4 overflow-y-auto flex flex-col gap-3"
+            className="rounded-2xl overflow-hidden"
           >
+            <div className="h-full w-full p-4 overflow-y-auto flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3 shrink-0">
               <h2 className="text-[14px] font-bold text-slate-900 shrink-0">
                 適用中のキャリブレーション
@@ -840,6 +841,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
                 <Download className="w-3.5 h-3.5 text-blue-600" />
                 {savingUndistorted ? "保存中..." : "歪み補正画像を保存"}
               </button>
+            </div>
             </div>
           </GlassPanel>
         ) : (
