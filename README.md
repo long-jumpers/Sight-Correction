@@ -7,9 +7,9 @@ UI は **PyWebView + React / TypeScript**（ライト・グラスモーフィズ
 
 ## インストール（一般ユーザー向け / Windows インストーラー版）
 
-配布されている **`Sight-Correction-Setup.exe`** を使用すると、Python やライブラリの導入なしで通常のデスクトップアプリと同じように使えます。
+**[Releases（最新版のダウンロード）](https://github.com/Shiro-to215/Sight-Correction/releases/latest)** から **`Sight-Correction-Setup.exe`** をダウンロードすると、Python やライブラリの導入なしで通常のデスクトップアプリと同じように使えます（過去バージョンは [リリース一覧](https://github.com/Shiro-to215/Sight-Correction/releases) にあります）。
 
-1. **`Sight-Correction-Setup.exe`** をダウンロードして開きます。
+1. 上記リンクから **`Sight-Correction-Setup.exe`** をダウンロードして開きます。
 2. 画面の案内に従って「次へ」→「インストール」を押します（既定ではユーザー領域にインストールされるため、管理者権限は不要です）。
    - 必要に応じて「デスクトップ上にアイコンを作成する」にチェックを入れてください。
 3. 完了したら、デスクトップまたはスタートメニューの **Sight-Correction** から起動します。
@@ -184,6 +184,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build_windows.ps1
 
 - ステップ1（PyInstaller）の出力先: `dist\Sight-Correction\`
 - ステップ2（Inno Setup）の出力先: `installer_dist\Sight-Correction-Setup.exe`
+
+作成した `Sight-Correction-Setup.exe` は 100 MB を超えるため Git にはコミットせず、[GitHub Releases](https://github.com/Shiro-to215/Sight-Correction/releases) に添付して配布します（ユーザーは上の「インストール」セクションのリンクから最新版のダウンロードへ進めます）。
 
 個別オプション:
 - `-SkipFrontend`: 既存の `frontend/dist/` をそのまま使う
