@@ -938,9 +938,7 @@ def build_worker_config(values: dict[str, str]) -> dict[str, object]:
 
 
 def build_worker_command(config: dict[str, object]) -> list[str]:
-    return [
-        sys.executable,
-        str(ENTRY_SCRIPT),
-        WORKER_FLAG,
-        json.dumps(config, ensure_ascii=False),
-    ]
+    payload = json.dumps(config, ensure_ascii=False)
+    if getattr(sys, "frozen", False):
+        return [sys.executable, WORKER_FLAG, payload]
+    return [sys.executable, str(ENTRY_SCRIPT), WORKER_FLAG, payload]

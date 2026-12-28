@@ -19,3 +19,8 @@ frontend/node_modules/
 
 # Local icon generator script
 scripts/generate_icons.py
+
+# PyInstaller / Inno Setup build outputs
+/build/
+/dist/
+/installer_dist/

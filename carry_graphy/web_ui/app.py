@@ -1,4 +1,4 @@
-"""PyWebView window host for Carry-Graphy."""
+"""PyWebView window host for Sight-Correction."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _missing_dist_html() -> str:
 <html lang="ja">
 <head>
   <meta charset="utf-8" />
-  <title>Carry-Graphy — ビルドが必要です</title>
+  <title>Sight-Correction — ビルドが必要です</title>
   <style>
     body { font-family: "Yu Gothic UI", "Segoe UI", sans-serif; background: #FFFFFF; color: #1F2328;
            display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
@@ -138,7 +138,7 @@ def main(*, dev_server: bool = False, debug: bool = False) -> None:
             html_content = _missing_dist_html()
 
     window = webview.create_window(
-        title="Carry-Graphy — キャリブレーション & ホモグラフィ",
+        title="Sight-Correction — キャリブレーション & ホモグラフィ",
         url=target_url,
         html=html_content,
         js_api=api,
