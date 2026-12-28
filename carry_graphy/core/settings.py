@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 SETTINGS_VERSION = 1
-SETTINGS_ENV = "SIGHT_CORRECTION_SETTINGS"
+SETTINGS_ENV = "SICO_SETTINGS"
 LEGACY_SETTINGS_ENV = "CARRY_GRAPHY_SETTINGS"
 
 
@@ -26,7 +26,7 @@ def default_settings_path() -> Path:
     override = os.environ.get(SETTINGS_ENV) or os.environ.get(LEGACY_SETTINGS_ENV)
     if override:
         return Path(override).expanduser()
-    return _config_base_dir() / "sight-correction" / "settings.json"
+    return _config_base_dir() / "sico" / "settings.json"
 
 
 def _legacy_settings_path() -> Path:

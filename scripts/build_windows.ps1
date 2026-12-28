@@ -31,7 +31,7 @@ Write-Host "[2/3] PyInstaller でパッケージをビルドしています..." 
 & $Python -m PyInstaller --noconfirm --clean (Join-Path $Root "Sight-Correction.spec")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
 
-Write-Host "ビルド完了: $(Join-Path $Root 'dist\Sight-Correction')" -ForegroundColor Green
+Write-Host "ビルド完了: $(Join-Path $Root 'dist\SiCo')" -ForegroundColor Green
 
 if (-not $SkipInstaller) {
     $IsccCandidates = @(
@@ -49,7 +49,7 @@ if (-not $SkipInstaller) {
         Write-Host "[3/3] Inno Setup でインストーラーを作成しています..." -ForegroundColor Cyan
         & $Iscc (Join-Path $Root "installer.iss")
         if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed" }
-        Write-Host "インストーラー作成完了: $(Join-Path $Root 'installer_dist\Sight-Correction-Setup.exe')" -ForegroundColor Green
+        Write-Host "インストーラー作成完了: $(Join-Path $Root 'installer_dist\SiCo-Setup.exe')" -ForegroundColor Green
     } else {
         Write-Warning "Inno Setup (ISCC.exe) が見つからないため、Setup.exe の生成はスキップしました。"
         Write-Host "Inno Setup 6 をインストール後、次を実行してください:" -ForegroundColor Yellow

@@ -1,25 +1,25 @@
-# Sight-Correction（キャリブレーション・ホモグラフィ統合アプリ）
+# SiCo（キャリブレーション・ホモグラフィ統合アプリ）
 
-カメラキャリブレーションからホモグラフィ行列の作成、変換後画像を用いた実寸距離の計測・精度確認までをひとつのウィンドウで行うデスクトップアプリです。  
+**SiCo（サイコ / Sight-Correction）** は、カメラキャリブレーションからホモグラフィ行列の作成、変換後画像を用いた実寸距離の計測・精度確認までをひとつのウィンドウで行うデスクトップアプリです。  
 UI は **PyWebView + React / TypeScript**（ライト・グラスモーフィズム）で構成されており、ローカル並列解析に加えて **Google Colab ハイブリッド実行（SSH直結 / ノートブック）** にも対応しています。既存のキャリブレーションデータを読み込めば、解析を省略してホモグラフィ作成へ進めます。
 
 ---
 
 ## インストール（一般ユーザー向け / Windows インストーラー版）
 
-**[Releases（最新版のダウンロード）](https://github.com/Shiro-to215/Sight-Correction/releases/latest)** から **`Sight-Correction-Setup.exe`** をダウンロードすると、Python やライブラリの導入なしで通常のデスクトップアプリと同じように使えます（過去バージョンは [リリース一覧](https://github.com/Shiro-to215/Sight-Correction/releases) にあります）。
+**[Releases（最新版のダウンロード）](https://github.com/Shiro-to215/Sight-Correction/releases/latest)** から **`SiCo-Setup.exe`** をダウンロードすると、Python やライブラリの導入なしで通常のデスクトップアプリと同じように使えます（過去バージョンは [リリース一覧](https://github.com/Shiro-to215/Sight-Correction/releases) にあります）。
 
-1. 上記リンクから **`Sight-Correction-Setup.exe`** をダウンロードして開きます。
+1. 上記リンクから **`SiCo-Setup.exe`** をダウンロードして開きます。
 2. 画面の案内に従って「次へ」→「インストール」を押します（既定ではユーザー領域にインストールされるため、管理者権限は不要です）。
    - 必要に応じて「デスクトップ上にアイコンを作成する」にチェックを入れてください。
-3. 完了したら、デスクトップまたはスタートメニューの **Sight-Correction** から起動します。
+3. 完了したら、デスクトップまたはスタートメニューの **SiCo** から起動します。
 
 ### 補足
 - ダウンロード時に **「一般的にダウンロードされていません」** と警告が出る場合があります（未署名かつ公開直後の `.exe` に出るブラウザの標準警告です）。Edge の場合は **「…」→「保存」→ 確認画面の「∨」→「保持する」** で保存できます。
 - 初回起動時に **「Windows によって PC が保護されました」** と表示される場合も、**「詳細情報」→「実行」** を選ぶと起動できます。
 - 画面表示に **Microsoft Edge WebView2 ランタイム** を使用します（Windows 11 / 最近の Windows 10 には標準搭載されています）。
-- 設定ファイルは `%APPDATA%\sight-correction\settings.json` に保存されるため、アプリを更新しても設定は保持されます（旧バージョンの `%APPDATA%\carry-graphy\settings.json` がある場合は自動で読み込みます）。
-- 削除する場合は Windows の **「設定」→「アプリ」** から **Sight-Correction** をアンインストールしてください。
+- 設定ファイルは `%APPDATA%\sico\settings.json` に保存されるため、アプリを更新しても設定は保持されます（旧バージョンの `%APPDATA%\carry-graphy\settings.json` がある場合は自動で読み込みます）。
+- 削除する場合は Windows の **「設定」→「アプリ」** から **SiCo** をアンインストールしてください。
 
 ---
 
@@ -52,7 +52,7 @@ python3 -m venv .venv
 ### 起動（ソースコード版）
 
 - **Windows（簡単起動）**: `start_gui.vbs` をダブルクリック（コンソールを表示せず GUI のみ起動）
-- **Windows（デスクトップショートカット作成）**: `デスクトップにショートカット作成.vbs` をダブルクリックすると、アプリアイコン付きのショートカット（`Sight-Correction`）をデスクトップに作成できます
+- **Windows（デスクトップショートカット作成）**: `デスクトップにショートカット作成.vbs` をダブルクリックすると、アプリアイコン付きのショートカット（`SiCo`）をデスクトップに作成できます
 - **Windows（コマンド実行・エラー確認用）**:
   ```powershell
   .\.venv\Scripts\python.exe integrated_app.py
@@ -110,7 +110,7 @@ python3 -m venv .venv
 ## 出力ファイル仕様
 
 - **ChArUco ボード（サブツール）**
-  - `統合結果/charuco_board.png`（既定 300 dpi・保存先変更可。パッケージ版では既定の保存先が `ドキュメント\Sight-Correction\統合結果` になります。印刷時は「用紙サイズに合わせる」をオフにして 100% で印刷してください）
+  - `統合結果/charuco_board.png`（既定 300 dpi・保存先変更可。パッケージ版では既定の保存先が `ドキュメント\SiCo\統合結果` になります。印刷時は「用紙サイズに合わせる」をオフにして 100% で印刷してください）
 - **キャリブレーション途中出力**（任意の出力フォルダ内）
   - `calibration.npz`: `camera_matrix`, `distortion_coefficients`, `image_size`, `rmse`（連番時は `calibration_2.npz` など）
   - `calibration_summary.txt`: 解像度・RMSE・診断指標・カメラ行列・歪み係数の確認用テキスト
@@ -139,11 +139,11 @@ pts_meter = cv2.perspectiveTransform(pts_undist, H)
 ## ファイル構成
 
 - `Sight-Correction.spec`: PyInstaller 用ビルド設定（Windows フォルダー形式パッケージ）
-- `installer.iss`: Inno Setup 用インストーラー設定（`Sight-Correction-Setup.exe` 生成）
+- `installer.iss`: Inno Setup 用インストーラー設定（`SiCo-Setup.exe` 生成）
 - `scripts/build_windows.ps1`: フロントエンドビルド・PyInstaller ビルド・Inno Setup コンパイルの一括スクリプト
 - `scripts/generate_icons.py`: アプリアイコン生成スクリプト
 - `start_gui.vbs`: Windows 用ワンクリック起動スクリプト（コンソール非表示で起動・初回は `.venv` 作成と依存導入を自動実行）
-- `デスクトップにショートカット作成.vbs`: アプリアイコン付きのデスクトップショートカット（`Sight-Correction.lnk`）を作成する Windows スクリプト
+- `デスクトップにショートカット作成.vbs`: アプリアイコン付きのデスクトップショートカット（`SiCo.lnk`）を作成する Windows スクリプト
 - `assets/`: アプリアイコン（`sight-correction.ico` / `sight-correction.png`）
 - `integrated_app.py`: エントリーポイント（PyWebView GUI 起動および `--calibration-worker` サブプロセス実行）
 - `requirements.txt`: ローカル実行用の依存パッケージ（`numpy`, `opencv-contrib-python`, `pywebview`, `requests`, `static-ffmpeg`, `av`）
@@ -175,7 +175,7 @@ pts_meter = cv2.perspectiveTransform(pts_undist, H)
   ```powershell
   .\.venv\Scripts\python.exe -m pip install pyinstaller
   ```
-- `Sight-Correction-Setup.exe` まで作成する場合は [Inno Setup](https://jrsoftware.org/isinfo.php)（6 / 7）がインストールされていること（`ISCC.exe`）
+- `SiCo-Setup.exe` まで作成する場合は [Inno Setup](https://jrsoftware.org/isinfo.php)（6 / 7）がインストールされていること（`ISCC.exe`）
 
 ### 一括ビルド
 
@@ -183,10 +183,10 @@ pts_meter = cv2.perspectiveTransform(pts_undist, H)
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows.ps1
 ```
 
-- ステップ1（PyInstaller）の出力先: `dist\Sight-Correction\`
-- ステップ2（Inno Setup）の出力先: `installer_dist\Sight-Correction-Setup.exe`
+- ステップ1（PyInstaller）の出力先: `dist\SiCo\`
+- ステップ2（Inno Setup）の出力先: `installer_dist\SiCo-Setup.exe`
 
-作成した `Sight-Correction-Setup.exe` は 100 MB を超えるため Git にはコミットせず、[GitHub Releases](https://github.com/Shiro-to215/Sight-Correction/releases) に添付して配布します（ユーザーは上の「インストール」セクションのリンクから最新版のダウンロードへ進めます）。
+作成した `SiCo-Setup.exe` は 100 MB を超えるため Git にはコミットせず、[GitHub Releases](https://github.com/Shiro-to215/Sight-Correction/releases) に添付して配布します（ユーザーは上の「インストール」セクションのリンクから最新版のダウンロードへ進めます）。
 
 個別オプション:
 - `-SkipFrontend`: 既存の `frontend/dist/` をそのまま使う

@@ -1,10 +1,10 @@
-; Inno Setup script for Sight-Correction (Windows Installer)
-; Prerequisite: Build dist\Sight-Correction\ first using PyInstaller (Sight-Correction.spec).
+; Inno Setup script for SiCo (Windows Installer)
+; Prerequisite: Build dist\SiCo\ first using PyInstaller (Sight-Correction.spec).
 
-#define MyAppName "Sight-Correction"
+#define MyAppName "SiCo"
 #define MyAppVersion "1.0.0"
-#define MyAppPublisher "Sight-Correction"
-#define MyAppExeName "Sight-Correction.exe"
+#define MyAppPublisher "SiCo"
+#define MyAppExeName "SiCo.exe"
 
 [Setup]
 AppId={{8E4C2F9A-6B1D-4D3E-9A7C-5F2B8E1C4D6A}
@@ -15,7 +15,7 @@ DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=installer_dist
-OutputBaseFilename=Sight-Correction-Setup
+OutputBaseFilename=SiCo-Setup
 SetupIconFile=assets\sight-correction.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2
@@ -37,7 +37,7 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "dist\Sight-Correction\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\SiCo\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\_internal\assets\sight-correction.ico"

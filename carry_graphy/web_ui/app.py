@@ -1,4 +1,4 @@
-"""PyWebView window host for Sight-Correction."""
+"""PyWebView window host for SiCo."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _missing_dist_html() -> str:
 <html lang="ja">
 <head>
   <meta charset="utf-8" />
-  <title>Sight-Correction — ビルドが必要です</title>
+  <title>SiCo — ビルドが必要です</title>
   <style>
     body { font-family: "Yu Gothic UI", "Segoe UI", sans-serif; background: #FFFFFF; color: #1F2328;
            display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
@@ -41,7 +41,7 @@ npm run build</pre>
 </html>"""
 
 
-def _set_windows_app_id(app_id: str = "SightCorrection.App.1") -> None:
+def _set_windows_app_id(app_id: str = "SiCo.App.1") -> None:
     """Assign a dedicated Windows AppUserModelID so the taskbar separates Sight-Correction from pythonw."""
     if os.name != "nt":
         return
@@ -138,7 +138,7 @@ def main(*, dev_server: bool = False, debug: bool = False) -> None:
             html_content = _missing_dist_html()
 
     window = webview.create_window(
-        title="Sight-Correction — キャリブレーション & ホモグラフィ",
+        title="SiCo — キャリブレーション & ホモグラフィ",
         url=target_url,
         html=html_content,
         js_api=api,

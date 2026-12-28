@@ -56,7 +56,7 @@ End Function
 shell.CurrentDirectory = baseDir
 
 If Not fso.FileExists(appPy) Then
-    MsgBox "integrated_app.py was not found.", vbCritical, "Sight-Correction"
+    MsgBox "integrated_app.py was not found.", vbCritical, "SiCo"
     WScript.Quit 1
 End If
 
@@ -83,18 +83,18 @@ End If
 If needCreate Then
     basePy = FindBasePython()
     If basePy = "" Then
-        MsgBox "Python 3.10+ was not found. Install Python and add it to PATH.", vbCritical, "Sight-Correction"
+        MsgBox "Python 3.10+ was not found. Install Python and add it to PATH.", vbCritical, "SiCo"
         WScript.Quit 1
     End If
     setupRc = shell.Run("cmd /c " & basePy & " -m venv """ & venvDir & """ && """ & venvPy & """ -m pip install --upgrade pip && """ & venvPy & """ -m pip install -r """ & reqFile & """ && copy /y """ & reqFile & """ """ & stampFile & """ >nul", 1, True)
     If setupRc <> 0 Then
-        MsgBox "Failed to set up the virtual environment or install dependencies.", vbCritical, "Sight-Correction"
+        MsgBox "Failed to set up the virtual environment or install dependencies.", vbCritical, "SiCo"
         WScript.Quit 1
     End If
 ElseIf Not FilesMatch(reqFile, stampFile) Then
     setupRc = shell.Run("cmd /c """ & venvPy & """ -m pip install -r """ & reqFile & """ && """ & venvPy & """ -c ""import cv2, numpy, webview, requests"" && copy /y """ & reqFile & """ """ & stampFile & """ >nul", 1, True)
     If setupRc <> 0 Then
-        MsgBox "Failed to update dependencies from requirements.txt.", vbCritical, "Sight-Correction"
+        MsgBox "Failed to update dependencies from requirements.txt.", vbCritical, "SiCo"
         WScript.Quit 1
     End If
 End If
