@@ -2,7 +2,7 @@
 ; Prerequisite: Build dist\SiCo\ first using PyInstaller (Sight-Correction.spec).
 
 #define MyAppName "SiCo"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "SiCo"
 #define MyAppExeName "SiCo.exe"
 
