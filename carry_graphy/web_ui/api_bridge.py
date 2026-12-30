@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import webbrowser
 from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -138,10 +139,12 @@ def _ensure_heavy_imports() -> None:
         _HEAVY_IMPORTS_LOADED = True
 from ..core.settings import SettingsStore, get_section
 from ..paths import APP_DIR, DEFAULT_RESULTS_DIR
+from ..version import APP_VERSION
 from .colab_cli_launcher import SUPPORTED_RUNTIMES, ColabCliLauncher
 from .colab_client import ColabCancelledError, ColabClient
 from .ffmpeg_locator import ensure_ffmpeg_paths
 from .image_server import ImageServer
+from .updater import check_latest_release, download_and_launch_installer
 from .video_media_server import VideoMediaServer, probe_video_metadata
 
 _BG_CREATION_FLAGS = (
@@ -484,6 +487,11 @@ class CarryGraphyApi:
         self._warmup_started = False
         self._warm_daemon_proc: subprocess.Popen[str] | None = None
         self._warm_daemon_lock = threading.Lock()
+        self._update_lock = threading.Lock()
+        self._update_info: dict[str, Any] | None = None
+        self._update_check_started = False
+        self._update_downloading = False
+        self._update_cancel = threading.Event()
 
     def set_window(self, window: Any) -> None:
         self._window = window
@@ -495,7 +503,102 @@ class CarryGraphyApi:
             timer = threading.Timer(2.5, self.start_background_warmup)
             timer.daemon = True
             timer.start()
+        if not self._update_check_started:
+            self._update_check_started = True
+            update_timer = threading.Timer(4.5, self._background_check_update)
+            update_timer.daemon = True
+            update_timer.start()
         return {"ok": True}
+
+    def _background_check_update(self) -> None:
+        try:
+            res = check_latest_release(APP_VERSION)
+            if res.get("available"):
+                with self._update_lock:
+                    self._update_info = res
+                self._emit_event("pywebview:update", {"type": "available", "info": res})
+        except Exception:
+            pass
+
+    def get_update_info(self) -> dict[str, Any]:
+        with self._update_lock:
+            if self._update_info is not None:
+                return dict(self._update_info)
+        return {"ok": True, "available": False, "current_version": APP_VERSION}
+
+    def open_external_url(self, url: str) -> dict[str, Any]:
+        target = str(url or "").strip()
+        if not target.startswith("https://"):
+            return {"ok": False, "error": "許可されていないURLです。"}
+        try:
+            webbrowser.open(target)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def cancel_app_update(self) -> dict[str, Any]:
+        self._update_cancel.set()
+        return {"ok": True}
+
+    def start_app_update(self) -> dict[str, Any]:
+        with self._update_lock:
+            info = dict(self._update_info) if self._update_info else None
+            if info is None or not info.get("available"):
+                return {"ok": False, "error": "利用可能なアップデートはありません。"}
+            if not info.get("can_auto_install"):
+                rel_url = str(info.get("release_url") or "")
+                if rel_url.startswith("https://"):
+                    webbrowser.open(rel_url)
+                return {"ok": True, "opened_browser": True}
+            if self._update_downloading:
+                return {"ok": False, "error": "現在アップデートをダウンロード中です。"}
+            self._update_downloading = True
+            self._update_cancel.clear()
+
+        download_url = str(info.get("download_url") or "")
+        expected_size = int(info.get("asset_size") or 0)
+
+        def _update_worker() -> None:
+            try:
+                def _on_progress(downloaded: int, total: int) -> None:
+                    self._emit_event(
+                        "pywebview:update",
+                        {"type": "progress", "downloaded": downloaded, "total": total},
+                    )
+
+                launched = download_and_launch_installer(
+                    download_url,
+                    cancel_event=self._update_cancel,
+                    progress_cb=_on_progress,
+                    expected_size=expected_size,
+                )
+                if launched is None:
+                    self._emit_event("pywebview:update", {"type": "cancelled"})
+                    return
+                self._emit_event("pywebview:update", {"type": "launching"})
+
+                def _close_window() -> None:
+                    win = self._window
+                    if win is not None:
+                        try:
+                            win.destroy()
+                        except Exception:
+                            pass
+
+                t = threading.Timer(0.4, _close_window)
+                t.daemon = True
+                t.start()
+            except Exception as exc:
+                self._emit_event(
+                    "pywebview:update",
+                    {"type": "error", "error": f"アップデートのダウンロードに失敗しました: {exc}"},
+                )
+            finally:
+                with self._update_lock:
+                    self._update_downloading = False
+
+        threading.Thread(target=_update_worker, daemon=True, name="AppUpdater").start()
+        return {"ok": True, "started": True}
 
     def start_background_warmup(self) -> None:
         # Heavy imports are already warmed via wait_warmup(); do NOT spawn a separate Python
@@ -2744,6 +2847,7 @@ class CarryGraphyApi:
         }
 
     def shutdown(self) -> None:
+        self._update_cancel.set()
         self.cancel_calibration()
         self.stop_calibration_frames_stream()
         with self._cal_export_lock:

@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
-import { Check, Grid, Ruler } from "lucide-react";
+import { ArrowDownToLine, Check, Grid, Ruler } from "lucide-react";
 import { useGlassBackdropSync } from "../hooks/useGlassBackdropSync";
 
 export interface PhaseDef {
@@ -14,6 +14,9 @@ interface PhaseHeaderProps {
   onSelectPhase: (index: number) => void;
   onOpenVerifyPage: () => void;
   onOpenBoardModal: () => void;
+  updateAvailable?: boolean;
+  updateVersion?: string;
+  onOpenUpdateModal?: () => void;
 }
 
 export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
@@ -24,15 +27,20 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
   onSelectPhase,
   onOpenVerifyPage,
   onOpenBoardModal,
+  updateAvailable = false,
+  updateVersion,
+  onOpenUpdateModal,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const verifyBtnRef = useRef<HTMLDivElement | null>(null);
   const boardBtnRef = useRef<HTMLDivElement | null>(null);
+  const updateBtnRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const hasMeasuredRef = useRef(false);
   useGlassBackdropSync(trackRef);
   useGlassBackdropSync(verifyBtnRef);
   useGlassBackdropSync(boardBtnRef);
+  useGlassBackdropSync(updateBtnRef);
   const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
     left: 0,
     width: 0,
@@ -153,6 +161,24 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
             ボード作成
           </button>
         </div>
+
+        {updateAvailable && onOpenUpdateModal && (
+          <div ref={updateBtnRef as React.RefObject<HTMLDivElement>} className="glass-bg rounded-2xl">
+            <button
+              type="button"
+              onClick={onOpenUpdateModal}
+              title={`新しいバージョン (v${updateVersion || ""}) が利用可能です`}
+              aria-label="アップデートを確認"
+              className="glass-surface rounded-2xl px-3.5 py-3 inline-flex items-center justify-center text-slate-800 hover:bg-white/80 relative"
+            >
+              <ArrowDownToLine className="w-4 h-4 text-blue-600" />
+              <span
+                aria-hidden="true"
+                className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-blue-600 ring-2 ring-white"
+              />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

@@ -136,6 +136,27 @@ export interface CalExportEvent {
   error?: string;
 }
 
+export interface AppUpdateInfo {
+  ok: boolean;
+  available: boolean;
+  current_version: string;
+  latest_version?: string;
+  tag?: string;
+  release_url?: string;
+  download_url?: string;
+  asset_size?: number;
+  notes?: string;
+  can_auto_install?: boolean;
+}
+
+export interface AppUpdateEvent {
+  type: "available" | "progress" | "launching" | "cancelled" | "error";
+  info?: AppUpdateInfo;
+  downloaded?: number;
+  total?: number;
+  error?: string;
+}
+
 export interface CalibrationResult {
   width: number;
   height: number;
@@ -489,6 +510,15 @@ type PyWebViewApi = {
   verify_save_warped_image: (
     target_path_str?: string
   ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
+  get_update_info: () => Promise<AppUpdateInfo>;
+  start_app_update: () => Promise<{
+    ok: boolean;
+    started?: boolean;
+    opened_browser?: boolean;
+    error?: string;
+  }>;
+  cancel_app_update: () => Promise<{ ok: boolean }>;
+  open_external_url: (url: string) => Promise<{ ok: boolean; error?: string }>;
   get_calibration_frame_preview: (
     video_path_str: string,
     frame_index: number,
@@ -625,6 +655,17 @@ export function subscribeCalExportEvents(handler: (ev: CalExportEvent) => void):
   };
   window.addEventListener("pywebview:cal-export", listener);
   return () => window.removeEventListener("pywebview:cal-export", listener);
+}
+
+export function subscribeUpdateEvents(handler: (ev: AppUpdateEvent) => void): () => void {
+  const listener = (e: Event) => {
+    const custom = e as CustomEvent<AppUpdateEvent>;
+    if (custom.detail) {
+      handler(custom.detail);
+    }
+  };
+  window.addEventListener("pywebview:update", listener);
+  return () => window.removeEventListener("pywebview:update", listener);
 }
 
 export function subscribeFileDrops(handler: (paths: string[]) => void): () => void {

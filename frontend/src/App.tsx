@@ -3,6 +3,7 @@ import { clearDecodedImageSlot } from "./utils/decodedImageCache";
 import { initGlassBackdropCache } from "./utils/glassBackdropCache";
 import { GlassPanel } from "./components/GlassPanel";
 import {
+  AppUpdateInfo,
   BoardForm,
   CalibrationForm,
   CalibrationResult,
@@ -10,10 +11,12 @@ import {
   HomographyCompletion,
   HomographyForm,
   subscribeCalibrationEvents,
+  subscribeUpdateEvents,
   waitForApi,
 } from "./api/bridge";
 import { BoardModal } from "./components/BoardModal";
 import { ColabSettingsModal } from "./components/ColabSettingsModal";
+import { UpdateModal } from "./components/UpdateModal";
 import { MeasureSegment } from "./components/MeasureCanvas";
 import { isValidNumericString } from "./components/NumericParamInput";
 import { ConflictModalInfo, OverwriteConflictModal } from "./components/OverwriteConflictModal";
@@ -142,6 +145,8 @@ export const App: React.FC = () => {
   });
   const [boardModalOpen, setBoardModalOpen] = useState(false);
   const [colabModalOpen, setColabModalOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [calConflict, setCalConflict] = useState<ConflictModalInfo | null>(null);
 
   // Calibration runner state (persists across phase switches)
@@ -643,6 +648,8 @@ export const App: React.FC = () => {
   const handleCloseBoardModal = useCallback(() => setBoardModalOpen(false), []);
   const handleOpenColabModal = useCallback(() => setColabModalOpen(true), []);
   const handleCloseColabModal = useCallback(() => setColabModalOpen(false), []);
+  const handleOpenUpdateModal = useCallback(() => setUpdateModalOpen(true), []);
+  const handleCloseUpdateModal = useCallback(() => setUpdateModalOpen(false), []);
   const handleCancelCalConflict = useCallback(() => setCalConflict(null), []);
   const handleClearLogs = useCallback(() => setLogs([]), []);
   const handleBackTo0 = useCallback(() => setCurrentPhase(0), []);
@@ -698,7 +705,26 @@ export const App: React.FC = () => {
     []
   );
 
-  const anyModalOpen = boardModalOpen || colabModalOpen || calConflict !== null;
+  const anyModalOpen = boardModalOpen || colabModalOpen || updateModalOpen || calConflict !== null;
+
+  useEffect(() => {
+    const unsub = subscribeUpdateEvents((ev) => {
+      if (ev.type === "available" && ev.info?.available) {
+        setUpdateInfo(ev.info);
+      }
+    });
+    if (ready) {
+      void waitForApi()
+        .then((api) => api.get_update_info())
+        .then((info) => {
+          if (info?.available) {
+            setUpdateInfo(info);
+          }
+        })
+        .catch(() => {});
+    }
+    return unsub;
+  }, [ready]);
   const hasCalResult = calResult !== null;
   const hasPreparedImage = preparedImage !== null;
   const hasCompletion = completion !== null;
@@ -793,6 +819,9 @@ export const App: React.FC = () => {
               onSelectPhase={handleSelectPhaseStable}
               onOpenVerifyPage={handleOpenVerifyStable}
               onOpenBoardModal={handleOpenBoardStable}
+              updateAvailable={Boolean(updateInfo?.available)}
+              updateVersion={updateInfo?.latest_version}
+              onOpenUpdateModal={handleOpenUpdateModal}
             />
 
             {!ready ? (
@@ -908,6 +937,13 @@ export const App: React.FC = () => {
         onChangeColab={handleChangeColab}
         onNotify={notify}
         onClose={handleCloseColabModal}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        info={updateInfo}
+        onNotify={notify}
+        onClose={handleCloseUpdateModal}
       />
 
       <OverwriteConflictModal
