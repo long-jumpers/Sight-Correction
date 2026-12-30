@@ -77,12 +77,13 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
             className={[
               "pointer-events-none absolute top-2 bottom-2 left-0 rounded-xl bg-white/90 shadow-md z-0",
               hasMeasuredRef.current
-                ? "transition-[transform,width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                ? "transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
                 : "",
             ].join(" ")}
             style={{
               width: `${pill.width}px`,
               transform: `translateX(${pill.left}px)`,
+              willChange: "transform",
             }}
           />
         )}
@@ -102,7 +103,7 @@ export const PhaseHeader: React.FC<PhaseHeaderProps> = React.memo(({
               disabled={!isClickable}
               onClick={() => isClickable && onSelectPhase(idx)}
               className={[
-                "btn-phase-tab relative z-10 flex-1 rounded-xl px-3.5 py-2.5 flex items-center justify-center gap-2 whitespace-nowrap font-semibold text-[13px] transition-colors duration-200",
+                "btn-phase-tab relative z-10 flex-1 rounded-xl px-3.5 py-2.5 flex items-center justify-center gap-2 whitespace-nowrap font-semibold text-[13px] transition-colors duration-200 focus:outline-none",
                 isActive
                   ? "text-slate-900"
                   : isClickable

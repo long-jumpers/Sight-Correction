@@ -115,6 +115,27 @@ export interface CalibrationDiagnostics {
   };
 }
 
+export interface CalibrationCornerEntry {
+  corners: [number, number][];
+  ids: number[];
+}
+
+export interface CalFramesStreamEvent {
+  stream_id: number;
+  items: Array<{ frame_index: number; url: string }>;
+  corners?: Record<string, CalibrationCornerEntry>;
+  done: boolean;
+}
+
+export interface CalExportEvent {
+  type: "progress" | "done" | "error";
+  saved?: number;
+  saved_count?: number;
+  total?: number;
+  output_dir?: string;
+  error?: string;
+}
+
 export interface CalibrationResult {
   width: number;
   height: number;
@@ -129,6 +150,21 @@ export interface CalibrationResult {
   cy: number;
   source_path: string;
   diagnostics: CalibrationDiagnostics;
+  selected_frame_indices?: number[];
+  selected_frame_corners?: Record<string, CalibrationCornerEntry>;
+  selected_count?: number;
+  candidate_count?: number | null;
+  union_coverage?: number | null;
+  video_file?: string;
+  video_path?: string;
+  video_exists?: boolean;
+  board?: {
+    squares_x: number;
+    squares_y: number;
+    square_length: number;
+    marker_length: number;
+    dictionary: string;
+  } | null;
 }
 
 export interface HomographyDiagnostics {
@@ -188,6 +224,7 @@ export interface HomographyCompletion {
   bundle_path: string;
   bundle_exists: boolean;
   warped_preview_url: string;
+  warped_thumb_url?: string;
   diagnostics?: HomographyDiagnostics;
 }
 
@@ -245,6 +282,7 @@ export interface VideoPickerSession {
   video_url: string;
   audio_url?: string;
   stream_url: string;
+  ws_url?: string;
   frame_url_template: string;
   prefetch_url_template: string;
   fine_url_template: string;
@@ -286,6 +324,9 @@ export interface CalibrationEvent {
 type PyWebViewApi = {
   get_initial_state: () => Promise<InitialStateResponse>;
   wait_warmup: () => Promise<{ ok: boolean }>;
+  notify_frontend_ready?: () => Promise<{ ok: boolean }>;
+  release_warm_calibration_worker?: () => Promise<{ ok: boolean }>;
+  pause_video_picker?: () => Promise<{ ok: boolean }>;
   save_settings: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   pick_file: (
     kind: string,
@@ -415,6 +456,7 @@ type PyWebViewApi = {
     ok: boolean;
     error?: string;
     warped_preview_url?: string;
+    warped_thumb_url?: string;
     warped_scale?: {
       mm_per_px: number;
       width_px: number;
@@ -447,6 +489,64 @@ type PyWebViewApi = {
   verify_save_warped_image: (
     target_path_str?: string
   ) => Promise<{ ok: boolean; cancelled?: boolean; path?: string; error?: string }>;
+  get_calibration_frame_preview: (
+    video_path_str: string,
+    frame_index: number,
+    with_overlay?: boolean,
+    max_dim?: number
+  ) => Promise<{
+    ok: boolean;
+    video_missing?: boolean;
+    error?: string;
+    frame_index?: number;
+    url?: string;
+    width?: number;
+    height?: number;
+    corner_count?: number;
+    corner_data?: CalibrationCornerEntry | null;
+  }>;
+  start_calibration_frames_stream: (
+    video_path_str: string,
+    frame_indices: number[],
+    max_dim?: number
+  ) => Promise<{
+    ok: boolean;
+    video_missing?: boolean;
+    error?: string;
+    stream_id?: number;
+    cached?: Array<{ frame_index: number; url: string }>;
+    pending_count?: number;
+    done?: boolean;
+  }>;
+  stop_calibration_frames_stream: () => Promise<{ ok: boolean }>;
+  get_calibration_export_status: () => Promise<{
+    ok: boolean;
+    active: boolean;
+    saved: number;
+    total: number;
+  }>;
+  check_calibration_frames_export_conflict: (
+    video_path_str: string,
+    output_dir_str: string
+  ) => Promise<OutputConflictCheckResponse>;
+  export_calibration_frames: (
+    video_path_str: string,
+    frame_indices: number[],
+    fmt?: "jpg" | "png",
+    with_overlay?: boolean,
+    output_dir_str?: string,
+    conflict_mode?: "overwrite" | "rename"
+  ) => Promise<{
+    ok: boolean;
+    started?: boolean;
+    video_missing?: boolean;
+    cancelled?: boolean;
+    error?: string;
+    saved_count?: number;
+    total?: number;
+    output_dir?: string;
+    files?: string[];
+  }>;
 };
 
 declare global {
@@ -503,6 +603,28 @@ export function subscribeCalibrationEvents(handler: (ev: CalibrationEvent) => vo
   };
   window.addEventListener("pywebview:calibration", listener);
   return () => window.removeEventListener("pywebview:calibration", listener);
+}
+
+export function subscribeCalFramesEvents(handler: (ev: CalFramesStreamEvent) => void): () => void {
+  const listener = (e: Event) => {
+    const custom = e as CustomEvent<CalFramesStreamEvent>;
+    if (custom.detail) {
+      handler(custom.detail);
+    }
+  };
+  window.addEventListener("pywebview:cal-frames", listener);
+  return () => window.removeEventListener("pywebview:cal-frames", listener);
+}
+
+export function subscribeCalExportEvents(handler: (ev: CalExportEvent) => void): () => void {
+  const listener = (e: Event) => {
+    const custom = e as CustomEvent<CalExportEvent>;
+    if (custom.detail) {
+      handler(custom.detail);
+    }
+  };
+  window.addEventListener("pywebview:cal-export", listener);
+  return () => window.removeEventListener("pywebview:cal-export", listener);
 }
 
 export function subscribeFileDrops(handler: (paths: string[]) => void): () => void {

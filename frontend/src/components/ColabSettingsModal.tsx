@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Download, Plug, Unplug, X } from "lucide-react";
 import { ColabForm, ColabStatus, waitForApi } from "../api/bridge";
 import { useModalPresence } from "../hooks/useModalPresence";
+import { GlassSelect } from "./GlassSelect";
 import { SegmentedSwitch } from "./SegmentedSwitch";
 
 interface ColabSettingsModalProps {
@@ -12,6 +13,11 @@ interface ColabSettingsModalProps {
   onNotify: (msg: string, tone?: "info" | "success" | "warning" | "danger", title?: string) => void;
   onClose: () => void;
 }
+
+const COLAB_TAB_OPTIONS = [
+  { value: "colab_ssh" as const, label: "SSH直結 (CLI)" },
+  { value: "colab_notebook" as const, label: "ノートブック (.ipynb)" },
+];
 
 export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = React.memo(({
   open,
@@ -170,9 +176,6 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = React.memo(
         <div className="px-6 py-4 border-b border-white/60 flex items-center justify-between">
           <div>
             <h2 className="text-[17px] font-bold text-slate-900">Colab 接続設定</h2>
-            <p className="text-[12px] text-slate-600 mt-0.5">
-              SSH直結（CLI）またはノートブック手動接続のどちらかを設定します
-            </p>
           </div>
           <button
             type="button"
@@ -190,30 +193,24 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = React.memo(
             disabled={busy}
             value={tab}
             onChange={handleSelectTab}
-            options={[
-              { value: "colab_ssh", label: "SSH直結 (CLI)" },
-              { value: "colab_notebook", label: "ノートブック (.ipynb)" },
-            ]}
+            options={COLAB_TAB_OPTIONS}
           />
 
           {tab === "colab_ssh" ? (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-4 items-end">
-                <label className="text-[12px] font-medium text-slate-700">
-                  ランタイム
-                  <select
+                <div className="block">
+                  <div className="text-[12px] font-medium text-slate-700">ランタイム</div>
+                  <GlassSelect
+                    size="md"
                     value={colab.runtime}
+                    options={runtimes}
                     disabled={busy}
-                    onChange={(e) => onChangeColab({ runtime: e.target.value })}
-                    className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900"
-                  >
-                    {runtimes.map((rt) => (
-                      <option key={rt} value={rt}>
-                        {rt}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    onChange={(v) => onChangeColab({ runtime: v })}
+                    className="mt-1 w-full"
+                    ariaLabel="ランタイム"
+                  />
+                </div>
 
                 <label className="inline-flex items-center gap-2 text-[13px] font-medium text-slate-700 pb-2 cursor-pointer">
                   <input
@@ -294,7 +291,7 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = React.memo(
                   value={colab.notebook_url}
                   onChange={(e) => onChangeColab({ notebook_url: e.target.value })}
                   placeholder="https://xxxx.trycloudflare.com"
-                  className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
                 />
               </label>
 
@@ -306,7 +303,7 @@ export const ColabSettingsModal: React.FC<ColabSettingsModalProps> = React.memo(
                     value={colab.notebook_token}
                     onChange={(e) => onChangeColab({ notebook_token: e.target.value })}
                     placeholder="Colab セル 3 で生成されたトークン"
-                    className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
                   />
                   <button
                     type="button"

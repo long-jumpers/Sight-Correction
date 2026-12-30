@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Copy, Film, FolderOpen, Play, Settings2, Square, Trash2 } from "lucide-react";
 import {
   CalibrationForm,
@@ -11,6 +12,7 @@ import { isValidNumericString, NumericParamInput } from "../components/NumericPa
 import { ScrollablePathInput } from "../components/ScrollablePath";
 import { SegmentedSwitch } from "../components/SegmentedSwitch";
 import { GlassPanel } from "../components/GlassPanel";
+import { GlassSelect } from "../components/GlassSelect";
 import { useStagedReveal } from "../hooks/useStagedReveal";
 
 interface VideoPreviewInfo {
@@ -100,12 +102,14 @@ export interface LogEntry {
 }
 
 interface CalibrationPageProps {
+  active?: boolean;
   calibration: CalibrationForm;
   fallbackCalibration: CalibrationForm;
   colab: ColabForm;
   calibrationImport: string;
   dictionaries: string[];
   busy: boolean;
+  fieldError?: "video" | "output" | null;
   dropEnabled: boolean;
   progressPct: number;
   progressDetail: string;
@@ -129,12 +133,14 @@ const VIDEO_EXTS = [".mp4", ".avi", ".mov", ".mkv", ".m4v"];
 const CAL_EXTS = [".npz", ".npy"];
 
 export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
+  active = true,
   calibration,
   fallbackCalibration,
   colab,
   calibrationImport,
   dictionaries,
   busy,
+  fieldError = null,
   dropEnabled,
   progressPct,
   progressDetail,
@@ -162,8 +168,19 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
   );
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
+  const videoPathBoxRef = useRef<HTMLDivElement | null>(null);
+  const outputBoxRef = useRef<HTMLDivElement | null>(null);
+  const immediatePreviewPathRef = useRef<string>("");
   const shouldAutoScrollRef = useRef(true);
-  const revealState = useStagedReveal();
+  const revealState = useStagedReveal(2, active);
+
+  useEffect(() => {
+    if (fieldError === "video") {
+      videoPathBoxRef.current?.querySelector<HTMLInputElement>("input")?.focus();
+    } else if (fieldError === "output") {
+      outputBoxRef.current?.querySelector<HTMLInputElement>("input")?.focus();
+    }
+  }, [fieldError]);
 
   if (colab.mode === "colab_ssh" || colab.mode === "colab_notebook") {
     lastColabSubModeRef.current = colab.mode;
@@ -171,11 +188,23 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
 
   const lastLogId = logs.length > 0 ? logs[logs.length - 1].id : 0;
 
+  const logVirtualizer = useVirtualizer({
+    count: logs.length,
+    getScrollElement: () => logContainerRef.current,
+    estimateSize: () => 22,
+    overscan: 12,
+  });
+
   useEffect(() => {
-    if (shouldAutoScrollRef.current) {
-      logEndRef.current?.scrollIntoView({ behavior: "auto" });
-    }
-  }, [lastLogId]);
+    if (!shouldAutoScrollRef.current || logs.length === 0) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = logContainerRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [lastLogId, logs.length]);
 
   useEffect(() => {
     const key = calibration.dictionary.trim();
@@ -200,20 +229,26 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
   useEffect(() => {
     const raw = calibration.video.trim();
     if (!raw) {
+      immediatePreviewPathRef.current = "";
       setVideoPreview(null);
       return;
     }
     const cached = videoPreviewCache.get(raw);
     if (cached) {
+      immediatePreviewPathRef.current = "";
       setVideoPreview(cached);
       return;
     }
     let cancelled = false;
+    const isImmediate = raw === immediatePreviewPathRef.current;
+    if (isImmediate) immediatePreviewPathRef.current = "";
+    const delay = isImmediate ? 0 : 450;
     const timer = window.setTimeout(() => {
       waitForApi()
         .then((api) => api.preview_video(raw))
-        .then((res) => {
-          if (!cancelled && res.ok && res.preview_url) {
+        .then(async (res) => {
+          if (cancelled) return;
+          if (res.ok && res.preview_url) {
             const info: VideoPreviewInfo = {
               url: res.preview_url,
               w: res.width || 0,
@@ -222,15 +257,21 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               frames: res.frame_count || 0,
               duration: res.duration_sec || 0,
             };
+            const preImg = new Image();
+            preImg.src = info.url;
+            if (typeof preImg.decode === "function") {
+              await preImg.decode().catch(() => undefined);
+            }
+            if (cancelled) return;
             setBoundedCache(videoPreviewCache, raw, info);
             setVideoPreview(info);
-          } else if (!cancelled && !res.ok) {
+          } else if (!res.ok) {
             videoPreviewCache.delete(raw);
             setVideoPreview(null);
           }
         })
         .catch(() => {});
-    }, 150);
+    }, delay);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -263,6 +304,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
       for (const p of paths) {
         const low = p.toLowerCase();
         if (VIDEO_EXTS.some((ext) => low.endsWith(ext))) {
+          immediatePreviewPathRef.current = p.trim();
           onChangeCalibration({ video: p });
           return;
         }
@@ -284,7 +326,10 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
   const handlePickVideo = async () => {
     const api = await waitForApi();
     const res = await api.pick_file("video", calibration.video);
-    if (res.ok && !res.cancelled && res.path) onChangeCalibration({ video: res.path });
+    if (res.ok && !res.cancelled && res.path) {
+      immediatePreviewPathRef.current = res.path.trim();
+      onChangeCalibration({ video: res.path });
+    }
   };
 
   const handlePickOutput = async () => {
@@ -339,16 +384,28 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
           outerClassName="flex-1 min-h-0"
           className="rounded-2xl p-4 flex flex-col gap-2.5"
         >
-          {videoPreview && (
-            <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 tabular-nums px-1">
-              <span>
-                {videoPreview.w} × {videoPreview.h} px
+          <div className="h-7 shrink-0 flex items-center justify-between gap-2 px-1">
+            {videoPreview ? (
+              <>
+                <span
+                  key={`res-${videoPreview.url}`}
+                  className="text-[11px] font-mono text-slate-600 tabular-nums animate-media-meta-in"
+                >
+                  {videoPreview.w} × {videoPreview.h} px
+                </span>
+                <span
+                  key={`meta-${videoPreview.url}`}
+                  className="text-[11px] font-mono text-slate-600 tabular-nums animate-media-meta-in"
+                >
+                  {videoPreview.fps} fps / {videoPreview.frames.toLocaleString()}f ({videoPreview.duration}s)
+                </span>
+              </>
+            ) : (
+              <span className="text-[13px] font-bold text-slate-800">
+                キャリブレーション動画
               </span>
-              <span>
-                {videoPreview.fps} fps / {videoPreview.frames.toLocaleString()}f ({videoPreview.duration}s)
-              </span>
-            </div>
-          )}
+            )}
+          </div>
 
           <button
             type="button"
@@ -368,41 +425,49 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               setVideoDrag(false);
               if (busy) return;
               const f = e.dataTransfer?.files?.[0] as (File & { path?: string }) | undefined;
-              if (f?.path) onChangeCalibration({ video: f.path });
+              if (f?.path) {
+                immediatePreviewPathRef.current = f.path.trim();
+                onChangeCalibration({ video: f.path });
+              }
             }}
             className={[
-              "btn-dropzone group flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden text-center transition-all duration-150",
+              "btn-dropzone group flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden text-center transition-[background-color,border-color] duration-150",
               busy ? "opacity-60 cursor-not-allowed" : "cursor-pointer",
-              videoDrag
+              fieldError === "video"
+                ? "ring-2 ring-rose-500/70 border-rose-400 bg-rose-50/40"
+                : videoDrag
                 ? "border-blue-500 bg-blue-500/10"
                 : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
             ].join(" ")}
           >
             {videoPreview ? (
               <img
+                key={videoPreview.url}
                 src={videoPreview.url}
                 alt="選択中の動画プレビュー"
-                className="max-h-full max-w-full object-contain rounded-lg shadow-sm"
+                decoding="async"
+                className="max-h-full max-w-full object-contain rounded-lg shadow-sm animate-media-thumb-in"
               />
             ) : (
-              <>
-                <div className="w-11 h-11 rounded-2xl bg-blue-500/15 group-hover:bg-blue-600/20 group-hover:scale-105 transition-transform duration-150 text-blue-600 flex items-center justify-center mb-2">
+              <div className="text-center space-y-1.5">
+                <div className="w-11 h-11 rounded-2xl bg-blue-500/15 group-hover:bg-blue-600/20 group-hover:scale-105 transition-transform duration-150 text-blue-600 flex items-center justify-center mx-auto">
                   <Film className="w-5 h-5" />
                 </div>
-                <div>
-                  <div className="text-[14px] font-semibold text-slate-800">
-                    動画ファイルを読み込む
-                  </div>
-                  <div className="text-[12px] text-slate-600 mt-1">
-                    ここにドラッグ＆ドロップするか、クリックして選択
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-1">MP4 / AVI / MOV / MKV</div>
+                <div className="text-[14px] font-semibold text-slate-800">
+                  動画ファイルを読み込む
                 </div>
-              </>
+                <div className="text-[11px] text-slate-500">MP4 / AVI / MOV / MKV</div>
+              </div>
             )}
           </button>
 
-          <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
+          <div
+            ref={videoPathBoxRef}
+            className={[
+              "rounded-xl glass-subtle px-3 py-1.5 flex items-center gap-2 shrink-0 transition-shadow duration-150",
+              fieldError === "video" ? "ring-2 ring-rose-500/70 border-rose-400 bg-rose-50/40" : "",
+            ].join(" ")}
+          >
             <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
             <ScrollablePathInput
               value={calibration.video}
@@ -418,7 +483,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
         <GlassPanel
           revealIndex={1}
           revealState={revealState}
-          outerClassName="h-[44%] min-h-[190px]"
+          outerClassName="h-[44%] min-h-[210px]"
           className="rounded-2xl p-4 flex flex-col"
         >
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/60">
@@ -454,38 +519,59 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               const el = e.currentTarget;
               shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
             }}
-            className="flex-1 min-h-0 overflow-y-auto mt-2 space-y-1 pr-1 font-mono text-[11px] leading-relaxed"
+            className="flex-1 min-h-0 overflow-y-auto mt-2 pr-1 font-mono text-[11px] leading-relaxed select-text"
           >
             {logs.length === 0 ? (
               <div className="text-slate-500 py-4 text-center font-sans text-[12px]">
-                解析を実行するとここにログが蓄積されます
+                ログはありません
               </div>
             ) : (
-              logs.map((entry) =>
-                entry.tone === "divider" ? (
-                  <div
-                    key={entry.id}
-                    className="text-[11px] text-indigo-700 font-semibold border-t border-indigo-200/70 pt-1.5 mt-1.5"
-                  >
-                    {entry.text}
-                  </div>
-                ) : (
-                  <div
-                    key={entry.id}
-                    className={[
-                      "break-words whitespace-pre-wrap rounded px-1.5 py-0.5",
-                      entry.tone === "error"
-                        ? "bg-rose-500/15 text-rose-800 font-semibold"
-                        : entry.tone === "success"
-                        ? "bg-emerald-500/15 text-emerald-800"
-                        : "text-slate-700",
-                    ].join(" ")}
-                  >
-                    <span className="text-slate-400 mr-1.5">[{entry.time}]</span>
-                    {entry.text}
-                  </div>
-                )
-              )
+              <div
+                style={{
+                  height: `${logVirtualizer.getTotalSize()}px`,
+                  width: "100%",
+                  position: "relative",
+                }}
+              >
+                {logVirtualizer.getVirtualItems().map((vItem) => {
+                  const entry = logs[vItem.index];
+                  if (!entry) return null;
+                  return (
+                    <div
+                      key={entry.id}
+                      data-index={vItem.index}
+                      ref={logVirtualizer.measureElement}
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        transform: `translateY(${vItem.start}px)`,
+                      }}
+                    >
+                      {entry.tone === "divider" ? (
+                        <div className="text-[11px] text-indigo-700 font-semibold border-t border-indigo-200/70 pt-1.5 mt-1">
+                          {entry.text}
+                        </div>
+                      ) : (
+                        <div
+                          className={[
+                            "break-words whitespace-pre-wrap rounded px-1.5 py-0.5",
+                            entry.tone === "error"
+                              ? "bg-rose-500/15 text-rose-800 font-semibold"
+                              : entry.tone === "success"
+                              ? "bg-emerald-500/15 text-emerald-800"
+                              : "text-slate-700",
+                          ].join(" ")}
+                        >
+                          <span className="text-slate-400 mr-1.5">[{entry.time}]</span>
+                          {entry.text}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
             <div ref={logEndRef} />
           </div>
@@ -495,30 +581,35 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
       {/* Right Column (3): Output Folder + Detailed Settings (Sliders & ArUco Sample) + Run & Existing */}
       <div className="min-h-0 flex flex-col gap-[13px]">
         {/* 1. Output Folder */}
-        <GlassPanel
-          revealIndex={2}
-          revealState={revealState}
-          outerClassName="shrink-0"
-          className="rounded-2xl px-4 py-2.5 flex items-center gap-3"
-        >
-          <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
-          <ScrollablePathInput
-            value={calibration.output}
-            disabled={busy}
-            onChange={(e) => onChangeCalibration({ output: e.target.value })}
-            placeholder="出力フォルダを選択"
-            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-55"
-          />
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handlePickOutput()}
-            className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80 disabled:opacity-45"
+        <div ref={outputBoxRef} className="shrink-0">
+          <GlassPanel
+            revealIndex={2}
+            revealState={revealState}
+            outerClassName="shrink-0"
+            className="rounded-2xl px-4 py-2.5 flex items-center gap-3"
           >
-            <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
-            参照
-          </button>
-        </GlassPanel>
+            <span className="w-[84px] text-[13px] font-bold text-slate-800 shrink-0">出力フォルダ</span>
+            <ScrollablePathInput
+              value={calibration.output}
+              disabled={busy}
+              onChange={(e) => onChangeCalibration({ output: e.target.value })}
+              placeholder="出力フォルダを選択"
+              className={[
+                "flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75 disabled:opacity-55 transition-shadow duration-150",
+                fieldError === "output" ? "ring-2 ring-rose-500/70 bg-rose-50/50" : "",
+              ].join(" ")}
+            />
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handlePickOutput()}
+              className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/75 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/80 disabled:opacity-45"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+              参照
+            </button>
+          </GlassPanel>
+        </div>
 
         {/* Detailed Settings */}
         <GlassPanel
@@ -530,7 +621,6 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
           <div className="h-full w-full px-4 py-[15px] overflow-y-auto space-y-[13px]">
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-bold text-slate-900">詳細設定</h2>
-            <span className="text-[11px] text-slate-500">ArUco 辞書・ボード仕様・解析変域</span>
           </div>
 
           {/* ArUco Dictionary + Board dimensions (left box) | k3 mode (separate right box) */}
@@ -551,18 +641,15 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               </div>
               <div>
                 <div className="text-[11px] font-semibold text-slate-600">ArUco 辞書</div>
-                <select
+                <GlassSelect
+                  size="sm"
                   value={calibration.dictionary}
+                  options={dictionaries}
                   disabled={busy}
-                  onChange={(e) => onChangeCalibration({ dictionary: e.target.value })}
-                  className="mt-1 rounded-lg bg-white/85 border border-white px-2.5 py-1 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-55"
-                >
-                  {dictionaries.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => onChangeCalibration({ dictionary: v })}
+                  className="mt-1 min-w-[148px]"
+                  ariaLabel="ArUco 辞書"
+                />
                 {arucoSample && (
                   <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
                     ID=0 例（{arucoSample.grid} / {arucoSample.count}種）
@@ -727,7 +814,12 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               <span className="text-[12px] font-medium text-slate-700">
                 最大スキャンフレーム数
               </span>
-              <div className="text-[11px] text-slate-500">上限を設けず全編スキャンする場合は 0</div>
+              <span
+                className="text-[11px] text-slate-500 font-mono"
+                title="上限を設けず全編スキャンする場合は 0"
+              >
+                0 = 全編
+              </span>
               <NumericParamInput
                 value={calibration.max_frames}
                 fallbackValue={fallbackCalibration.max_frames}
@@ -786,7 +878,7 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
               }
             }}
             placeholder=".npz / .npy"
-            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-55"
+            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75 disabled:opacity-55"
           />
           <button
             type="button"
@@ -862,11 +954,17 @@ export const CalibrationPage: React.FC<CalibrationPageProps> = React.memo(({
             ) : (
               <button
                 type="button"
+                disabled={isColab}
+                title={
+                  isColab
+                    ? "Colab 実行は現在準備中のためローカルモードで実行してください"
+                    : undefined
+                }
                 onClick={() => void onStartCalibration()}
-                className="btn-wide flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm"
+                className="btn-wide flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-[13px] font-semibold shadow-sm disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                解析開始
+                {isColab ? "Colab 実行は準備中" : "解析開始"}
               </button>
             )}
           </div>

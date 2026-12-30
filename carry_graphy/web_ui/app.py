@@ -8,10 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-import webview
-
 from ..paths import APP_DIR
-from .api_bridge import CarryGraphyApi
 from .image_server import ImageServer
 
 
@@ -118,24 +115,42 @@ def _destroy_windows_icons(handles: list[int]) -> None:
         pass
 
 
+def _get_webview_storage_path() -> str:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    udf = Path(base) / "Sight-Correction" / "WebView2"
+    try:
+        udf.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    return str(udf)
+
+
 def main(*, dev_server: bool = False, debug: bool = False) -> None:
     _set_windows_app_id()
-    image_server = ImageServer()
+
+    # Lazy import heavy GUI/CV modules so startup overhead stays minimal
+    import webview
+    from .api_bridge import CarryGraphyApi
+
+    dev_env = os.environ.get("VITE_DEV_SERVER", "").strip()
+    dist_dir = APP_DIR / "frontend" / "dist"
+    dist_index = dist_dir / "index.html"
+
+    use_dev_server = bool(dev_server or dev_env)
+    image_server = ImageServer(static_dir=None if use_dev_server else dist_dir)
     image_server.start()
     api = CarryGraphyApi(image_server=image_server)
 
-    dev_env = os.environ.get("VITE_DEV_SERVER", "").strip()
     target_url: str | None = None
     html_content: str | None = None
 
-    if dev_server or dev_env:
+    if use_dev_server:
         target_url = dev_env if dev_env.startswith("http") else "http://localhost:5173"
+    elif dist_index.is_file():
+        # Serve production UI over the same local HTTP/1.1 origin as /img/* (eliminates file:// cross-origin boundary)
+        target_url = f"{image_server.base_url()}/"
     else:
-        dist_index = APP_DIR / "frontend" / "dist" / "index.html"
-        if dist_index.is_file():
-            target_url = str(dist_index.resolve())
-        else:
-            html_content = _missing_dist_html()
+        html_content = _missing_dist_html()
 
     window = webview.create_window(
         title="SiCo — キャリブレーション & ホモグラフィ",
@@ -196,10 +211,12 @@ def main(*, dev_server: bool = False, debug: bool = False) -> None:
 
     window.events.shown += _on_shown
 
-    api.start_background_warmup()
+    storage_path = _get_webview_storage_path()
     try:
         webview.start(
             debug=debug,
+            private_mode=False,
+            storage_path=storage_path,
             icon=str(icon_path) if icon_path.is_file() else None,
             localization={
                 "global.quitConfirmation": "キャリブレーション解析を実行中です。本当にアプリを閉じますか？",

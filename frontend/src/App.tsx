@@ -103,6 +103,16 @@ export const App: React.FC = () => {
   const [ready, setReady] = useState(false);
   const [initError, setInitError] = useState("");
   const [currentPhase, setCurrentPhase] = useState(0);
+  const [visitedPhases, setVisitedPhases] = useState<boolean[]>([true, false, false, false]);
+
+  useEffect(() => {
+    setVisitedPhases((prev) => {
+      if (prev[currentPhase]) return prev;
+      const next = [...prev];
+      next[currentPhase] = true;
+      return next;
+    });
+  }, [currentPhase]);
 
   const [calibration, setCalibration] = useState<CalibrationForm>(DEFAULT_CALIBRATION);
   const [board, setBoard] = useState<BoardForm>(DEFAULT_BOARD);
@@ -136,10 +146,49 @@ export const App: React.FC = () => {
 
   // Calibration runner state (persists across phase switches)
   const [calBusy, setCalBusy] = useState(false);
+  const [calFieldError, setCalFieldError] = useState<"video" | "output" | null>(null);
+  const calFieldErrorTimerRef = useRef<number | null>(null);
   const [progressPct, setProgressPct] = useState(0);
   const [progressDetail, setProgressDetail] = useState("処理開始を待っています");
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const logIdRef = useRef(1);
+
+  const flashCalFieldError = useCallback((field: "video" | "output") => {
+    setCalFieldError(field);
+    if (calFieldErrorTimerRef.current !== null) {
+      window.clearTimeout(calFieldErrorTimerRef.current);
+    }
+    calFieldErrorTimerRef.current = window.setTimeout(() => {
+      calFieldErrorTimerRef.current = null;
+      setCalFieldError(null);
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (calFieldErrorTimerRef.current !== null) {
+        window.clearTimeout(calFieldErrorTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const timers = new WeakMap<HTMLElement, number>();
+    const onScroll = (e: Event) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+      target.classList.add("is-scrolling");
+      const prev = timers.get(target);
+      if (prev !== undefined) window.clearTimeout(prev);
+      const next = window.setTimeout(() => {
+        target.classList.remove("is-scrolling");
+        timers.delete(target);
+      }, 700);
+      timers.set(target, next);
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => window.removeEventListener("scroll", onScroll, { capture: true });
+  }, []);
 
   const [calResult, setCalResult] = useState<CalibrationResult | null>(null);
   const [preparedImage, setPreparedImage] = useState<{
@@ -153,6 +202,7 @@ export const App: React.FC = () => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(1);
   const saveTimerRef = useRef<number | null>(null);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
   const hasSkippedInitialSaveRef = useRef(false);
   const lastSavedSettingsRef = useRef<string>("");
   const calStartLockRef = useRef(false);
@@ -176,6 +226,11 @@ export const App: React.FC = () => {
   }, []);
 
   const dismissToast = useCallback((id: number) => {
+    const existing = toastTimersRef.current.get(id);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.map((item) => (item.id === id ? { ...item, leaving: true } : item)));
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
@@ -186,12 +241,23 @@ export const App: React.FC = () => {
     (message: string, tone: ToastItem["tone"] = "info", title?: string) => {
       const id = toastIdRef.current++;
       setToasts((prev) => [...prev, { id, title, message, tone }]);
-      window.setTimeout(() => {
+      const timerId = window.setTimeout(() => {
+        toastTimersRef.current.delete(id);
         dismissToast(id);
       }, 4200);
+      toastTimersRef.current.set(id, timerId);
     },
     [dismissToast]
   );
+
+  useEffect(() => {
+    return () => {
+      for (const timerId of toastTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      toastTimersRef.current.clear();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -366,6 +432,12 @@ export const App: React.FC = () => {
 
   const handleChangeCalibration = useCallback((patch: Partial<CalibrationForm>) => {
     setCalibration((prev) => ({ ...prev, ...patch }));
+    if (patch.video !== undefined) {
+      setCalFieldError((prev) => (prev === "video" ? null : prev));
+    }
+    if (patch.output !== undefined) {
+      setCalFieldError((prev) => (prev === "output" ? null : prev));
+    }
     const validPatch: Partial<CalibrationForm> = {};
     let hasValid = false;
     for (const key of CALIBRATION_NUMERIC_KEYS) {
@@ -484,7 +556,6 @@ export const App: React.FC = () => {
     setProgressDetail(
       colab.mode === "local" ? "ワーカーを起動しています..." : "Colab へ接続・送信しています..."
     );
-    appendLog(`--- 解析開始 (${colab.mode}) ---`, "divider");
     setCalBusy(true);
     try {
       const api = await waitForApi();
@@ -500,35 +571,45 @@ export const App: React.FC = () => {
       if (!res.ok) {
         setCalBusy(false);
         const err = res.error || "開始できませんでした。";
-        setProgressDetail(err);
-        appendLog(`開始エラー: ${err}`, "error");
+        setProgressDetail("処理開始を待っています");
         notify(err, "warning");
+        return;
       }
+      const videoName = calibration.video.trim().split(/[\\/]/).pop() || "解析";
+      appendLog(`--- ${videoName} ---`, "divider");
     } catch (err) {
       setCalBusy(false);
       const errText = err instanceof Error ? err.message : String(err);
-      setProgressDetail(errText);
-      appendLog(`開始エラー: ${errText}`, "error");
+      setProgressDetail("処理開始を待っています");
       notify(errText, "danger", "開始エラー");
     }
   };
 
   const handleStartCalibration = async () => {
     if (calBusy || calStartLockRef.current) return;
+    if (colab.mode !== "local") return;
+    if (!calibration.video.trim()) {
+      flashCalFieldError("video");
+      notify("キャリブレーション用の動画ファイルを選択してください。", "warning");
+      return;
+    }
+    if (!calibration.output.trim()) {
+      flashCalFieldError("output");
+      notify("結果の保存フォルダを指定してください。", "warning");
+      return;
+    }
     calStartLockRef.current = true;
     try {
-      if (calibration.video.trim() && calibration.output.trim()) {
-        const api = await waitForApi();
-        const check = await api.check_calibration_output_conflict(calibration.output);
-        if (check.ok && check.has_conflict) {
-          setCalConflict({
-            title: "キャリブレーション出力先に既存ファイルがあります",
-            outputDir: check.output_dir || calibration.output,
-            existingFiles: check.existing_files,
-            nextFiles: check.next_files,
-          });
-          return;
-        }
+      const api = await waitForApi();
+      const check = await api.check_calibration_output_conflict(calibration.output);
+      if (check.ok && check.has_conflict) {
+        setCalConflict({
+          title: "キャリブレーション出力先に既存ファイルがあります",
+          outputDir: check.output_dir || calibration.output,
+          existingFiles: check.existing_files,
+          nextFiles: check.next_files,
+        });
+        return;
       }
       await runStartCalibration("overwrite");
     } catch (err) {
@@ -642,14 +723,57 @@ export const App: React.FC = () => {
     );
   }
 
+  const handleSelectPhaseStable = useCallback(
+    (idx: number) => {
+      if (ready) {
+        React.startTransition(() => {
+          setCurrentPhase(idx);
+        });
+      }
+    },
+    [ready]
+  );
+  const handleOpenVerifyStable = useCallback(() => {
+    if (ready) handleOpenVerifyPage();
+  }, [ready, handleOpenVerifyPage]);
+  const handleOpenBoardStable = useCallback(() => {
+    if (ready) handleOpenBoardModal();
+  }, [ready, handleOpenBoardModal]);
+  const handleConflictOverwrite = useCallback(() => {
+    void runStartCalibration("overwrite");
+  }, [runStartCalibration]);
+  const handleConflictRename = useCallback(() => {
+    void runStartCalibration("rename");
+  }, [runStartCalibration]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    void waitForApi()
+      .then((api) => {
+        if (active) {
+          void api.notify_frontend_ready?.();
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [ready]);
+
   return (
     <div className="h-screen w-screen relative overflow-hidden flex flex-col">
-      {/* Fixed pastel light orbs for Glassmorphism depth (promoted to own GPU layer) */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden z-0 transform-gpu">
-        <div className="absolute -top-24 -left-20 w-[440px] h-[440px] rounded-full bg-sky-300/45 blur-3xl" />
-        <div className="absolute top-1/3 right-[-80px] w-[480px] h-[480px] rounded-full bg-indigo-300/40 blur-3xl" />
-        <div className="absolute -bottom-28 left-1/3 w-[420px] h-[420px] rounded-full bg-pink-200/45 blur-3xl" />
-      </div>
+      {/* Pre-blurred static pastel light orbs via GPU radial gradients (zero live blur-3xl VRAM cost, visually identical) */}
+      <div
+        className="pointer-events-none fixed inset-0 overflow-hidden z-0"
+        style={{
+          backgroundImage: [
+            "radial-gradient(circle 340px at 124px 124px, rgba(125,211,252,0.45) 0%, rgba(125,211,252,0.22) 38%, rgba(125,211,252,0) 72%)",
+            "radial-gradient(circle 360px at calc(100% - 160px) calc(33.33% + 240px), rgba(165,180,252,0.40) 0%, rgba(165,180,252,0.18) 40%, rgba(165,180,252,0) 72%)",
+            "radial-gradient(circle 320px at calc(33.33% + 210px) calc(100% - 98px), rgba(251,207,232,0.45) 0%, rgba(251,207,232,0.20) 40%, rgba(251,207,232,0) 72%)",
+          ].join(","),
+        }}
+      />
 
       <div className="app-main-surface relative z-10 flex-1 min-h-0 flex flex-col">
         {ready && verifyOpen ? (
@@ -666,15 +790,9 @@ export const App: React.FC = () => {
               currentPhase={currentPhase}
               unlockedPhases={unlockedPhases}
               completedPhases={completedPhases}
-              onSelectPhase={(idx) => {
-                if (ready) setCurrentPhase(idx);
-              }}
-              onOpenVerifyPage={() => {
-                if (ready) handleOpenVerifyPage();
-              }}
-              onOpenBoardModal={() => {
-                if (ready) handleOpenBoardModal();
-              }}
+              onSelectPhase={handleSelectPhaseStable}
+              onOpenVerifyPage={handleOpenVerifyStable}
+              onOpenBoardModal={handleOpenBoardStable}
             />
 
             {!ready ? (
@@ -685,72 +803,85 @@ export const App: React.FC = () => {
               </div>
             ) : (
               <>
-                {currentPhase === 0 && (
-              <CalibrationPage
-                calibration={calibration}
-                fallbackCalibration={lastValidCalibration}
-                colab={colab}
-                calibrationImport={calibrationImport}
-                dictionaries={dictionaries}
-                busy={calBusy}
-                dropEnabled={!anyModalOpen}
-                progressPct={progressPct}
-                progressDetail={progressDetail}
-                logs={logs}
-                onChangeCalibration={handleChangeCalibration}
-                onChangeColab={handleChangeColab}
-                onChangeImport={setCalibrationImport}
-                onOpenColabSettings={handleOpenColabModal}
-                onStartCalibration={stableStartCalibration}
-                onCancelCalibration={handleCancelCalibration}
-                onClearLogs={handleClearLogs}
-                onCalibrationReady={handleCalibrationReady}
-                onNotify={notify}
-              />
-            )}
+                {visitedPhases[0] && (
+                  <div className={currentPhase === 0 ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
+                    <CalibrationPage
+                      active={currentPhase === 0}
+                      calibration={calibration}
+                      fallbackCalibration={lastValidCalibration}
+                      colab={colab}
+                      calibrationImport={calibrationImport}
+                      dictionaries={dictionaries}
+                      busy={calBusy}
+                      fieldError={calFieldError}
+                      dropEnabled={!anyModalOpen && currentPhase === 0}
+                      progressPct={progressPct}
+                      progressDetail={progressDetail}
+                      logs={logs}
+                      onChangeCalibration={handleChangeCalibration}
+                      onChangeColab={handleChangeColab}
+                      onChangeImport={setCalibrationImport}
+                      onOpenColabSettings={handleOpenColabModal}
+                      onStartCalibration={stableStartCalibration}
+                      onCancelCalibration={handleCancelCalibration}
+                      onClearLogs={handleClearLogs}
+                      onCalibrationReady={handleCalibrationReady}
+                      onNotify={notify}
+                    />
+                  </div>
+                )}
 
-            {currentPhase === 1 && (
-              <HomographyPage
-                calibration={calResult}
-                homography={homography}
-                fallbackHomography={lastValidHomography}
-                resolutionChoice={resolutionChoice}
-                dropEnabled={!anyModalOpen}
-                onChangeHomography={handleChangeHomography}
-                onChangeResolutionChoice={setResolutionChoice}
-                onPreparedImage={handlePreparedImage}
-                onNotify={notify}
-                onBack={handleBackTo0}
-              />
-            )}
+                {visitedPhases[1] && (
+                  <div className={currentPhase === 1 ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
+                    <HomographyPage
+                      active={currentPhase === 1}
+                      calibration={calResult}
+                      homography={homography}
+                      fallbackHomography={lastValidHomography}
+                      resolutionChoice={resolutionChoice}
+                      dropEnabled={!anyModalOpen && currentPhase === 1}
+                      onChangeHomography={handleChangeHomography}
+                      onChangeResolutionChoice={setResolutionChoice}
+                      onPreparedImage={handlePreparedImage}
+                      onNotify={notify}
+                      onBack={handleBackTo0}
+                    />
+                  </div>
+                )}
 
-            {currentPhase === 2 && preparedImage && (
-              <PointPage
-                imageUrl={preparedImage.imageUrl}
-                imageWidth={preparedImage.width}
-                imageHeight={preparedImage.height}
-                homography={homography}
-                points={points}
-                loupeEnabled={loupeEnabled}
-                onChangePoints={setPoints}
-                onToggleLoupe={setLoupeEnabled}
-                onSaved={handleSavedHomography}
-                onNotify={notify}
-                onBack={handleBackTo1}
-              />
-            )}
+                {visitedPhases[2] && preparedImage && (
+                  <div className={currentPhase === 2 ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
+                    <PointPage
+                      active={currentPhase === 2}
+                      imageUrl={preparedImage.imageUrl}
+                      imageWidth={preparedImage.width}
+                      imageHeight={preparedImage.height}
+                      homography={homography}
+                      points={points}
+                      loupeEnabled={loupeEnabled}
+                      onChangePoints={setPoints}
+                      onToggleLoupe={setLoupeEnabled}
+                      onSaved={handleSavedHomography}
+                      onNotify={notify}
+                      onBack={handleBackTo1}
+                    />
+                  </div>
+                )}
 
-            {currentPhase === 3 && completion && (
-              <CompletionPage
-                completion={completion}
-                measureSegments={measureSegments}
-                onChangeMeasureSegments={setMeasureSegments}
-                onAppliedTestImage={handleAppliedTestImage}
-                onNotify={notify}
-                onBackToSettings={handleBackTo1}
-                onReselectPoints={hasPreparedImage ? handleBackTo2 : undefined}
-              />
-            )}
+                {visitedPhases[3] && completion && (
+                  <div className={currentPhase === 3 ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
+                    <CompletionPage
+                      active={currentPhase === 3}
+                      completion={completion}
+                      measureSegments={measureSegments}
+                      onChangeMeasureSegments={setMeasureSegments}
+                      onAppliedTestImage={handleAppliedTestImage}
+                      onNotify={notify}
+                      onBackToSettings={handleBackTo1}
+                      onReselectPoints={hasPreparedImage ? handleBackTo2 : undefined}
+                    />
+                  </div>
+                )}
               </>
             )}
           </>
@@ -783,8 +914,8 @@ export const App: React.FC = () => {
         open={calConflict !== null}
         info={calConflict}
         busy={calBusy}
-        onOverwrite={() => void runStartCalibration("overwrite")}
-        onRename={() => void runStartCalibration("rename")}
+        onOverwrite={handleConflictOverwrite}
+        onRename={handleConflictRename}
         onCancel={handleCancelCalConflict}
       />
 

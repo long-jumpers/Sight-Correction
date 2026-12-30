@@ -9,6 +9,7 @@
  */
 
 const registeredElements = new Set<HTMLElement>();
+const parentRefCounts = new Map<HTMLElement, number>();
 const lastCoords = new WeakMap<HTMLElement, string>();
 
 let sharedObserver: ResizeObserver | null = null;
@@ -88,6 +89,7 @@ function teardownListenersIfEmpty(): void {
     sharedObserver.disconnect();
     sharedObserver = null;
   }
+  parentRefCounts.clear();
   if (scheduledRaf !== 0) {
     window.cancelAnimationFrame(scheduledRaf);
     scheduledRaf = 0;
@@ -99,10 +101,15 @@ function teardownListenersIfEmpty(): void {
 export function registerGlassBackdropElement(el: HTMLElement): () => void {
   ensureListeners();
   registeredElements.add(el);
+  const parent = el.parentElement;
   if (sharedObserver) {
     sharedObserver.observe(el);
-    if (el.parentElement) {
-      sharedObserver.observe(el.parentElement);
+    if (parent) {
+      const count = parentRefCounts.get(parent) ?? 0;
+      parentRefCounts.set(parent, count + 1);
+      if (count === 0) {
+        sharedObserver.observe(parent);
+      }
     }
   }
   scheduleGlassBackdropSync();
@@ -112,6 +119,15 @@ export function registerGlassBackdropElement(el: HTMLElement): () => void {
     lastCoords.delete(el);
     if (sharedObserver) {
       sharedObserver.unobserve(el);
+      if (parent) {
+        const nextCount = (parentRefCounts.get(parent) ?? 1) - 1;
+        if (nextCount <= 0) {
+          parentRefCounts.delete(parent);
+          sharedObserver.unobserve(parent);
+        } else {
+          parentRefCounts.set(parent, nextCount);
+        }
+      }
     }
     teardownListenersIfEmpty();
   };

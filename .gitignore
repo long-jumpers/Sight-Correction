@@ -7,12 +7,43 @@ __pycache__/
 .venv/
 venv/
 
-# OS generated files
+# Python packaging artifacts
+*.egg-info/
+.eggs/
+
+# Secrets / environment variables
+.env
+.env.*
+!.env.example
+
+# Test / lint / type-check / build caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.tsbuildinfo
+frontend/.vite/
+
+# Jupyter / Colab checkpoints
+.ipynb_checkpoints/
+
+# IDE / Editor settings
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local agent rules / config
+.agents/
+
+# OS generated / log / temporary files
 .DS_Store
 Thumbs.db
-
-# Temporary test files
-__nonexistent_test.json
+Desktop.ini
+*.log
+*.tmp
+*.bak
 
 # Frontend dependencies (dist/ is committed for Node-free execution)
 frontend/node_modules/

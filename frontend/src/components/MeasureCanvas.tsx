@@ -193,7 +193,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = React.memo(({
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
     if (!ctx) return;
 
     const {
@@ -241,7 +241,20 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = React.memo(({
     const dispH = ih * totalScale;
 
     ctx.imageSmoothingEnabled = totalScale < CRISP_SCALE_THRESHOLD;
-    ctx.drawImage(img, v.panX, v.panY, dispW, dispH);
+    // 9-arg visible-rect clipping avoids full-image sampling when zoomed in
+    const visDx0 = Math.max(0, v.panX);
+    const visDy0 = Math.max(0, v.panY);
+    const visDx1 = Math.min(v.width, v.panX + dispW);
+    const visDy1 = Math.min(v.height, v.panY + dispH);
+    if (visDx1 > visDx0 && visDy1 > visDy0) {
+      const sx = Math.max(0, (visDx0 - v.panX) / totalScale);
+      const sy = Math.max(0, (visDy0 - v.panY) / totalScale);
+      const sw = Math.min(iw - sx, (visDx1 - visDx0) / totalScale);
+      const sh = Math.min(ih - sy, (visDy1 - visDy0) / totalScale);
+      if (sw > 0 && sh > 0) {
+        ctx.drawImage(img, sx, sy, sw, sh, visDx0, visDy0, visDx1 - visDx0, visDy1 - visDy0);
+      }
+    }
 
     const toScreen = (pt: [number, number]): [number, number] => [
       v.panX + (pt[0] + 0.5) * totalScale,
@@ -579,7 +592,7 @@ export const MeasureCanvas: React.FC<MeasureCanvasProps> = React.memo(({
       imgRef.current = null;
       releaseDecodedImage(current);
     };
-  }, [imageUrl, imageWidth, imageHeight, clampPan, scheduleDraw]);
+  }, [imageUrl, clampPan, scheduleDraw]);
 
   useEffect(() => {
     const el = containerRef.current;

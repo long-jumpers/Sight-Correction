@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Download, Film, FolderOpen, Image as ImageIcon } from "lucide-react";
+import { Download, Film, FolderOpen, Image as ImageIcon, Images } from "lucide-react";
 import {
   CalibrationResult,
   DiagnosticStatus,
@@ -8,13 +8,20 @@ import {
   subscribeFileDrops,
   waitForApi,
 } from "../api/bridge";
+import { CalibrationFramesModal } from "../components/CalibrationFramesModal";
 import { NumericParamInput } from "../components/NumericParamInput";
+import {
+  ResolutionMismatchModal,
+  ResolutionMismatchMode,
+} from "../components/ResolutionMismatchModal";
 import { ScrollablePathInput, ScrollablePathText } from "../components/ScrollablePath";
 import { VideoFramePickerModal } from "../components/VideoFramePickerModal";
 import { GlassPanel } from "../components/GlassPanel";
 import { useStagedReveal } from "../hooks/useStagedReveal";
+import { loadAndDecodeImage } from "../utils/decodedImageCache";
 
 interface HomographyPageProps {
+  active?: boolean;
   calibration: CalibrationResult | null;
   homography: HomographyForm;
   fallbackHomography: HomographyForm;
@@ -46,7 +53,8 @@ interface RefPreviewInfo {
   fps: number;
 }
 
-const MAX_REF_PREVIEW_CACHE = 10;
+// ImageServer keeps a single "reference_preview" slot (no-store), so only cache the single latest key.
+const MAX_REF_PREVIEW_CACHE = 1;
 const refPreviewCache = new Map<string, RefPreviewInfo>();
 
 function setBoundedRefCache(key: string, value: RefPreviewInfo): void {
@@ -86,6 +94,7 @@ const fmtSigned = (value: number, digits: number) =>
   `${value >= 0 ? "+" : ""}${value.toFixed(digits)}`;
 
 export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
+  active = true,
   calibration,
   homography,
   fallbackHomography,
@@ -101,10 +110,15 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
   const [savingUndistorted, setSavingUndistorted] = useState(false);
   const [dragImage, setDragImage] = useState(false);
   const [framePickerOpen, setFramePickerOpen] = useState(false);
-  const revealState = useStagedReveal();
+  const [calFramesOpen, setCalFramesOpen] = useState(false);
+  const handleCloseCalFrames = useCallback(() => setCalFramesOpen(false), []);
+  const adoptedFrameCount = calibration?.selected_frame_indices?.length ?? 0;
+  const hasAdoptedFrames = adoptedFrameCount > 0;
+  const revealState = useStagedReveal(2, active);
   const [videoSession, setVideoSession] = useState<VideoPickerSession | null>(null);
   const preloadSeqRef = useRef(0);
   const lastPreloadedPathRef = useRef("");
+  const immediatePreviewKeyRef = useRef("");
   const currentFrameIndex = Math.max(0, Math.round(Number(homography.frame_index) || 0));
 
   const triggerVideoPreload = useCallback((rawPath: string) => {
@@ -176,21 +190,27 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
   useEffect(() => {
     const raw = homography.image.trim();
     if (!raw) {
+      immediatePreviewKeyRef.current = "";
       setPreview(null);
       return;
     }
     const cacheKey = `${raw}::${currentFrameIndex}`;
     const cached = refPreviewCache.get(cacheKey);
     if (cached) {
+      immediatePreviewKeyRef.current = "";
       setPreview(cached);
       return;
     }
     let cancelled = false;
+    const isImmediate = cacheKey === immediatePreviewKeyRef.current;
+    if (isImmediate) immediatePreviewKeyRef.current = "";
+    const delay = isImmediate ? 0 : 150;
     const timer = window.setTimeout(() => {
       waitForApi()
         .then((api) => api.preview_reference_image(raw, currentFrameIndex))
-        .then((res) => {
-          if (!cancelled && res.ok && res.preview_url) {
+        .then(async (res) => {
+          if (cancelled) return;
+          if (res.ok && res.preview_url) {
             const info: RefPreviewInfo = {
               url: res.preview_url,
               w: res.width || 0,
@@ -200,18 +220,24 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
               frameCount: typeof res.frame_count === "number" ? res.frame_count : 0,
               fps: typeof res.fps === "number" ? res.fps : 0,
             };
+            const preImg = new Image();
+            preImg.src = info.url;
+            if (typeof preImg.decode === "function") {
+              await preImg.decode().catch(() => undefined);
+            }
+            if (cancelled) return;
             setBoundedRefCache(`${raw}::${info.frameIndex}`, info);
             setPreview(info);
             if (info.isVideo && info.frameIndex !== currentFrameIndex) {
               onChangeHomography({ frame_index: info.frameIndex });
             }
-          } else if (!cancelled && !res.ok) {
+          } else if (!res.ok) {
             refPreviewCache.delete(cacheKey);
             setPreview(null);
           }
         })
         .catch(() => {});
-    }, 150);
+    }, delay);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -223,13 +249,14 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
   }, [homography.image, triggerVideoPreload]);
 
   useEffect(() => {
-    if (!dropEnabled || framePickerOpen) return;
+    if (!dropEnabled || framePickerOpen || mismatch !== null) return;
     return subscribeFileDrops((paths) => {
       for (const p of paths) {
         const low = p.toLowerCase();
         if (ALL_MEDIA_EXTS.some((ext) => low.endsWith(ext))) {
           setMismatch(null);
           setFramePickerOpen(false);
+          immediatePreviewKeyRef.current = `${p.trim()}::0`;
           if (isVideoFilePath(p)) {
             triggerVideoPreload(p);
           } else {
@@ -257,6 +284,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
     if (!res.cancelled && res.path) {
       setMismatch(null);
       setFramePickerOpen(false);
+      immediatePreviewKeyRef.current = `${res.path.trim()}::0`;
       if (isVideoFilePath(res.path)) {
         triggerVideoPreload(res.path);
       } else {
@@ -266,6 +294,26 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
       onChangeHomography({ image: res.path, frame_index: 0 });
     }
   };
+
+  const handleConfirmFrame = useCallback(
+    (nextIdx: number) => {
+      setMismatch(null);
+      immediatePreviewKeyRef.current = `${homography.image.trim()}::${nextIdx}`;
+      onChangeHomography({ frame_index: nextIdx });
+      setFramePickerOpen(false);
+    },
+    [homography.image, onChangeHomography]
+  );
+  const handleCloseFramePicker = useCallback(() => setFramePickerOpen(false), []);
+  const handleCancelMismatch = useCallback(() => setMismatch(null), []);
+  const handleProceedRef = useRef<(explicitMode?: string) => Promise<void>>(async () => undefined);
+  const handleSelectResolution = useCallback(
+    (mode: ResolutionMismatchMode) => {
+      onChangeResolutionChoice(mode);
+      void handleProceedRef.current(mode);
+    },
+    [onChangeResolutionChoice]
+  );
 
   const handlePickOutput = async () => {
     const api = await waitForApi();
@@ -310,12 +358,15 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
       }
       setMismatch(null);
       if (res.image_url && res.width && res.height) {
+        // Pre-decode image BEFORE transitioning to Phase 2 so the 4K decode never collides with the reveal animation
+        await loadAndDecodeImage(res.image_url).catch(() => undefined);
         onPreparedImage({ width: res.width, height: res.height, imageUrl: res.image_url });
       }
     } finally {
       setBusy(false);
     }
   };
+  handleProceedRef.current = handleProceed;
 
   const handleSaveUndistorted = async () => {
     if (!homography.image.trim() || savingUndistorted) return;
@@ -386,27 +437,35 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
           outerClassName="flex-1 min-h-0"
           className="rounded-2xl p-4 flex flex-col gap-2.5"
         >
-          {(preview || isVideoFilePath(homography.image)) && (
-            <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-600 tabular-nums px-1">
-              <span>
-                {preview ? `${preview.w} × ${preview.h} px` : ""}
-                {(preview?.isVideo || isVideoFilePath(homography.image)) &&
-                  ` · #${currentFrameIndex}${
-                    preview && preview.frameCount > 0 ? ` / ${preview.frameCount - 1}` : ""
-                  }`}
-              </span>
-              {(preview?.isVideo || isVideoFilePath(homography.image)) && (
-                <button
-                  type="button"
-                  onClick={() => setFramePickerOpen(true)}
-                  className="btn-compact inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg glass-subtle hover:bg-white text-[11px] font-sans font-semibold text-slate-700"
+          <div className="h-7 shrink-0 flex items-center justify-between gap-2 px-1">
+            {preview || isVideoFilePath(homography.image) ? (
+              <>
+                <span
+                  key={preview ? preview.url : "ref-meta"}
+                  className="text-[11px] font-mono text-slate-600 tabular-nums animate-media-meta-in"
                 >
-                  <Film className="w-3.5 h-3.5 text-blue-600" />
-                  フレーム選択
-                </button>
-              )}
-            </div>
-          )}
+                  {preview ? `${preview.w} × ${preview.h} px` : ""}
+                  {(preview?.isVideo || isVideoFilePath(homography.image)) &&
+                    ` · #${currentFrameIndex}${
+                      preview && preview.frameCount > 0 ? ` / ${preview.frameCount - 1}` : ""
+                    }`}
+                </span>
+                {(preview?.isVideo || isVideoFilePath(homography.image)) && (
+                  <button
+                    key={`picker-${homography.image.trim()}`}
+                    type="button"
+                    onClick={() => setFramePickerOpen(true)}
+                    className="btn-compact inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg glass-subtle hover:bg-white text-[11px] font-sans font-semibold text-slate-700 animate-media-meta-in"
+                  >
+                    <Film className="w-3.5 h-3.5 text-blue-600" />
+                    フレーム選択
+                  </button>
+                )}
+              </>
+            ) : (
+              <span className="text-[13px] font-bold text-slate-800">基準画像・動画</span>
+            )}
+          </div>
 
           <button
             type="button"
@@ -434,6 +493,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
                 }
                 setMismatch(null);
                 setFramePickerOpen(false);
+                immediatePreviewKeyRef.current = `${f.path.trim()}::0`;
                 if (isVideoFilePath(f.path)) {
                   triggerVideoPreload(f.path);
                 } else {
@@ -444,7 +504,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
               }
             }}
             className={[
-              "btn-dropzone group flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden transition-all duration-150 cursor-pointer",
+              "btn-dropzone group flex-1 min-h-[120px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden transition-[background-color,border-color] duration-150 cursor-pointer",
               dragImage
                 ? "border-blue-500 bg-blue-500/10"
                 : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
@@ -452,9 +512,11 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
           >
             {preview ? (
               <img
+                key={preview.url}
                 src={preview.url}
                 alt="基準画像プレビュー"
-                className="max-h-full max-w-full object-contain rounded-lg shadow-sm"
+                decoding="async"
+                className="max-h-full max-w-full object-contain rounded-lg shadow-sm animate-media-thumb-in"
               />
             ) : (
               <div className="text-center space-y-1.5">
@@ -464,9 +526,6 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
                 <div className="text-[14px] font-semibold text-slate-800">
                   基準画像・動画を読み込む
                 </div>
-                <div className="text-[12px] text-slate-600">
-                  ここにドラッグ＆ドロップするか、クリックして選択
-                </div>
                 <div className="text-[11px] text-slate-500">
                   PNG / JPG / BMP / TIFF / MP4 / AVI / MOV / MKV
                 </div>
@@ -474,7 +533,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
             )}
           </button>
 
-          <div className="rounded-xl glass-subtle px-3 py-2 flex items-center gap-2">
+          <div className="rounded-xl glass-subtle px-3 py-1.5 flex items-center gap-2 shrink-0">
             <span className="text-[11px] font-semibold text-slate-500 shrink-0">パス</span>
             <ScrollablePathInput
               value={homography.image}
@@ -507,7 +566,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
                 allowEmpty
                 onValueChange={(nextValue) => onChangeHomography({ width: nextValue })}
                 placeholder="例: 2.0"
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-400/75"
               />
             </label>
             <label className="block text-[12px] font-medium text-slate-700">
@@ -518,7 +577,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
                 allowEmpty
                 onValueChange={(nextValue) => onChangeHomography({ height: nextValue })}
                 placeholder="例: 1.5"
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-400/75"
               />
             </label>
           </div>
@@ -604,7 +663,7 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
             value={homography.output}
             onChange={(e) => onChangeHomography({ output: e.target.value })}
             placeholder="出力フォルダを選択"
-            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+            className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-1.5 text-[12px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
           />
           <button
             type="button"
@@ -825,16 +884,28 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
               </div>
             </div>
 
-            {/* Save Undistorted Image Action */}
-            <div className="mt-auto pt-2 border-t border-white/60 flex items-center justify-between gap-3 shrink-0">
-              <span className="text-[11px] text-slate-500 truncate">
-                {homography.image.trim()
-                  ? "キャリブレーション適用済み画像を出力"
-                  : "左上で基準画像を選択すると歪み補正画像を保存できます"}
-              </span>
+            {/* Calibration Frames & Save Undistorted Image Actions */}
+            <div className="mt-auto pt-2 border-t border-white/60 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!hasAdoptedFrames}
+                title={
+                  !hasAdoptedFrames
+                    ? "このデータには採用フレーム情報が記録されていません"
+                    : "キャリブレーションで採用されたフレームを確認・一括保存"
+                }
+                onClick={() => setCalFramesOpen(true)}
+                className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/85 disabled:opacity-45"
+              >
+                <Images className="w-3.5 h-3.5 text-blue-600" />
+                {hasAdoptedFrames ? `採用フレームを確認 (${adoptedFrameCount})` : "採用フレームを確認"}
+              </button>
               <button
                 type="button"
                 disabled={!homography.image.trim() || savingUndistorted}
+                title={
+                  !homography.image.trim() ? "基準画像を選択すると保存できます" : undefined
+                }
                 onClick={() => void handleSaveUndistorted()}
                 className="btn-compact shrink-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white/80 hover:bg-white text-[12px] font-semibold text-slate-800 border border-white/85 disabled:opacity-45"
               >
@@ -852,69 +923,6 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
             className="rounded-2xl p-4 flex items-center justify-center text-[13px] text-slate-500"
           >
             適用中のキャリブレーションデータがありません
-          </GlassPanel>
-        )}
-
-        {mismatch && (
-          <GlassPanel className="animate-banner-in rounded-2xl p-4 shrink-0 border border-amber-400/60 bg-amber-50/70">
-            <div className="text-[13px] font-bold text-amber-900">
-              基準画像とキャリブレーションの解像度が異なります
-            </div>
-            <p className="text-[12px] text-amber-800 mt-1">
-              基準画像 {mismatch.imageSize[0]}×{mismatch.imageSize[1]} とキャリブレーション{" "}
-              {mismatch.calibrationSize[0]}×{mismatch.calibrationSize[1]} のどちらに合わせるか選択してください。
-            </p>
-            {mismatch.aspectRatioMismatch && (
-              <p className="text-[11px] font-semibold text-rose-800 mt-1">
-                ※ アスペクト比が異なります（例: 16:9 動画と 4:3 写真）。通常の拡大・縮小では歪みが破綻するため「センサー中央クロップ（アスペクト比維持）」を推奨します。
-              </p>
-            )}
-            <div className="mt-2.5 flex flex-wrap gap-2">
-              {mismatch.aspectRatioMismatch && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeResolutionChoice("center_crop");
-                    void handleProceed("center_crop");
-                  }}
-                  className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border ${
-                    resolutionChoice === "center_crop"
-                      ? "bg-blue-600 text-white border-blue-600"
-                      : "bg-white/85 text-slate-900 border-amber-400/60"
-                  }`}
-                >
-                  センサー中央クロップ（アスペクト比維持）
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeResolutionChoice("calibration");
-                  void handleProceed("calibration");
-                }}
-                className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border ${
-                  resolutionChoice === "calibration"
-                    ? "bg-blue-600 text-white border-blue-600"
-                    : "bg-white/80 text-slate-800 border-white"
-                }`}
-              >
-                キャリブレーション解像度に合わせる
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onChangeResolutionChoice("reference");
-                  void handleProceed("reference");
-                }}
-                className={`px-3 py-1.5 rounded-xl text-[12px] font-semibold border ${
-                  resolutionChoice === "reference"
-                    ? "bg-blue-600 text-white border-blue-600"
-                    : "bg-white/80 text-slate-800 border-white"
-                }`}
-              >
-                基準画像の解像度に合わせる
-              </button>
-            </div>
           </GlassPanel>
         )}
 
@@ -942,6 +950,15 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
           </button>
         </GlassPanel>
       </div>
+      <ResolutionMismatchModal
+        open={mismatch !== null}
+        info={mismatch}
+        selectedChoice={resolutionChoice}
+        busy={busy}
+        onSelect={handleSelectResolution}
+        onCancel={handleCancelMismatch}
+      />
+
       <VideoFramePickerModal
         open={framePickerOpen}
         videoPath={homography.image.trim()}
@@ -950,12 +967,15 @@ export const HomographyPage: React.FC<HomographyPageProps> = React.memo(({
         initialFps={preview?.fps ?? 0}
         initialPreviewUrl={preview?.url ?? ""}
         preloadedSession={videoSession}
-        onConfirm={(nextIdx) => {
-          setMismatch(null);
-          onChangeHomography({ frame_index: nextIdx });
-          setFramePickerOpen(false);
-        }}
-        onClose={() => setFramePickerOpen(false)}
+        onConfirm={handleConfirmFrame}
+        onClose={handleCloseFramePicker}
+      />
+
+      <CalibrationFramesModal
+        open={calFramesOpen}
+        calibration={calibration}
+        onNotify={onNotify}
+        onClose={handleCloseCalFrames}
       />
     </div>
   );

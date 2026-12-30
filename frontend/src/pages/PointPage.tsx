@@ -7,6 +7,7 @@ import { GlassPanel, RevealBox } from "../components/GlassPanel";
 import { useStagedReveal } from "../hooks/useStagedReveal";
 
 interface PointPageProps {
+  active?: boolean;
   imageUrl: string;
   imageWidth: number;
   imageHeight: number;
@@ -21,6 +22,7 @@ interface PointPageProps {
 }
 
 export const PointPage: React.FC<PointPageProps> = React.memo(({
+  active = true,
   imageUrl,
   imageWidth,
   imageHeight,
@@ -35,7 +37,7 @@ export const PointPage: React.FC<PointPageProps> = React.memo(({
 }) => {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [zoomLabel, setZoomLabel] = useState("100%");
-  const revealState = useStagedReveal();
+  const revealState = useStagedReveal(2, active);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState<ConflictModalInfo | null>(null);
   const zoomCommandRef = useRef<((factor: number | "fit" | "1:1") => void) | null>(null);
@@ -74,6 +76,20 @@ export const PointPage: React.FC<PointPageProps> = React.memo(({
         onNotify(res.error || "ホモグラフィ行列の保存に失敗しました。", "danger");
         return;
       }
+      // Pre-decode lightweight 1600px thumb before switching to Phase 4 so box-reveal never stalls
+      const preloadTargetUrl = res.warped_thumb_url || res.warped_preview_url;
+      if (preloadTargetUrl) {
+        await new Promise<void>((resolve) => {
+          const img = new Image();
+          img.src = preloadTargetUrl;
+          if (typeof img.decode === "function") {
+            img.decode().then(() => resolve(), () => resolve());
+          } else {
+            img.onload = () => resolve();
+            img.onerror = () => resolve();
+          }
+        });
+      }
       onSaved({
         loaded: false,
         has_embedded_metadata: true,
@@ -85,6 +101,7 @@ export const PointPage: React.FC<PointPageProps> = React.memo(({
         bundle_path: res.bundle_path || "",
         bundle_exists: Boolean(res.bundle_exists),
         warped_preview_url: res.warped_preview_url || "",
+        warped_thumb_url: res.warped_thumb_url || "",
         diagnostics: res.diagnostics,
       });
       const savedName = (res.bundle_path || res.output_path || "").split(/[\\/]/).pop() || "homography_bundle.npz";
@@ -178,7 +195,7 @@ export const PointPage: React.FC<PointPageProps> = React.memo(({
             points={points}
             selectedIndex={selectedIndex}
             loupeEnabled={loupeEnabled}
-            keyboardDisabled={conflict !== null}
+            keyboardDisabled={conflict !== null || !active}
             onChangePoints={onChangePoints}
             onSelectIndex={setSelectedIndex}
             zoomCommandRef={zoomCommandRef}

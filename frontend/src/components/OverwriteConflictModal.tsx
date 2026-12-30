@@ -1,10 +1,14 @@
 import React, { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, X } from "lucide-react";
 import { useModalPresence } from "../hooks/useModalPresence";
 import { ScrollablePathText } from "./ScrollablePath";
 
 export interface ConflictModalInfo {
   title?: string;
+  description?: string;
+  existingLabel?: string;
+  nextLabel?: string;
   outputDir: string;
   existingFiles: string[];
   nextFiles: string[];
@@ -14,6 +18,7 @@ interface OverwriteConflictModalProps {
   open: boolean;
   info: ConflictModalInfo | null;
   busy?: boolean;
+  zIndexClass?: string;
   onOverwrite: () => void;
   onRename: () => void;
   onCancel: () => void;
@@ -23,6 +28,7 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = Rea
   open,
   info,
   busy = false,
+  zIndexClass = "z-50",
   onOverwrite,
   onRename,
   onCancel,
@@ -66,10 +72,10 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = Rea
 
   if (!rendered || !activeInfo) return null;
 
-  return (
+  return createPortal(
     <div
       className={[
-        "fixed inset-0 z-50 flex items-center justify-center p-6 bg-slate-900/30 transition-opacity duration-200 ease-out",
+        `fixed inset-0 ${zIndexClass} flex items-center justify-center p-6 bg-slate-900/35 transition-opacity duration-200 ease-out`,
         visible ? "opacity-100" : "opacity-0",
       ].join(" ")}
       onClick={() => !busy && onCancel()}
@@ -106,7 +112,8 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = Rea
 
         <div className="p-6 space-y-4">
           <p className="text-[13px] text-slate-700 leading-relaxed">
-            指定した出力フォルダに同名のファイルがすでに存在します。上書きするか、連番を付けて別名で保存するか選択してください。
+            {activeInfo.description ||
+              "指定した出力フォルダに同名のファイルがすでに存在します。上書きするか、連番を付けて別名で保存するか選択してください。"}
           </p>
 
           <div className="rounded-xl glass-subtle px-3 py-2 space-y-1">
@@ -120,7 +127,7 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = Rea
           <div className="grid grid-cols-1 gap-2.5">
             <div className="rounded-xl bg-amber-50/75 border border-amber-400/40 px-3.5 py-2.5">
               <div className="text-[11px] font-semibold text-amber-900 mb-1.5">
-                既存のファイル（上書き対象）
+                {activeInfo.existingLabel || "既存のファイル（上書き対象）"}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {activeInfo.existingFiles.map((name) => (
@@ -136,7 +143,7 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = Rea
 
             <div className="rounded-xl bg-blue-50/70 border border-blue-400/35 px-3.5 py-2.5">
               <div className="text-[11px] font-semibold text-blue-900 mb-1.5">
-                連番で保存する場合の出力ファイル
+                {activeInfo.nextLabel || "連番で保存する場合の出力ファイル"}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {activeInfo.nextFiles.map((name) => (
@@ -179,6 +186,7 @@ export const OverwriteConflictModal: React.FC<OverwriteConflictModalProps> = Rea
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 });

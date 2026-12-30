@@ -20,12 +20,11 @@ export function useModalPresence(open: boolean, closeDurationMs = 190) {
     }
 
     setVisible(false);
-    if (!rendered) return;
     const timer = window.setTimeout(() => {
       setRendered(false);
     }, closeDurationMs);
     return () => window.clearTimeout(timer);
-  }, [open, closeDurationMs, rendered]);
+  }, [open, closeDurationMs]);
 
   return { rendered, visible };
 }

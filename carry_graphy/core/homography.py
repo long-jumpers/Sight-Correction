@@ -31,12 +31,19 @@ def homography_output_paths(output_dir: Path, suffix: str = "") -> tuple[Path, P
 def resolve_homography_output_plan(output_dir: Path) -> dict[str, Any]:
     """Check default homography bundle files and propose the next free numbered suffix."""
     default_npz, default_txt = homography_output_paths(output_dir, "")
-    existing = [p.name for p in (default_npz, default_txt) if p.exists()]
+    names: set[str] = set()
+    try:
+        with os.scandir(output_dir) as it:
+            for entry in it:
+                names.add(entry.name)
+    except OSError:
+        pass
+    existing = [p.name for p in (default_npz, default_txt) if p.name in names]
     idx = 2
     while True:
         suffix = f"_{idx}"
         cand_npz, cand_txt = homography_output_paths(output_dir, suffix)
-        if not cand_npz.exists() and not cand_txt.exists():
+        if cand_npz.name not in names and cand_txt.name not in names:
             break
         idx += 1
     return {
@@ -96,11 +103,14 @@ def read_image_color(path: Path) -> np.ndarray | None:
     return cv2.imdecode(raw, cv2.IMREAD_COLOR)
 
 
-def save_image_color(path: Path, image: np.ndarray) -> Path:
+def save_image_color(path: Path, image: np.ndarray, *, png_compression: int = 1) -> Path:
     """Write a BGR image to a path that may contain non-ASCII characters on Windows."""
     path.parent.mkdir(parents=True, exist_ok=True)
     suffix = path.suffix if path.suffix else ".png"
-    ok, encoded = cv2.imencode(suffix, image)
+    params: list[int] = []
+    if suffix.lower() == ".png":
+        params = [cv2.IMWRITE_PNG_COMPRESSION, max(0, min(9, int(png_compression)))]
+    ok, encoded = cv2.imencode(suffix, image, params)
     if not ok:
         raise OSError(f"画像のエンコードに失敗しました: {path}")
     encoded.tofile(str(path))
@@ -838,6 +848,210 @@ def format_homography_summary(matrix: np.ndarray, metadata: dict[str, Any]) -> s
     )
 
 
+from collections import OrderedDict as _OrderedDict
+import logging as _logging
+import threading as _threading
+
+_logger = _logging.getLogger(__name__)
+
+# LRU cache for combined 1-pass undistort+homography fixed-point remap tables (CV_16SC2)
+_REMAP_CACHE_MAX = 8
+_REMAP_CACHE_LOCK = _threading.Lock()
+_REMAP_CACHE: _OrderedDict[tuple[Any, ...], tuple[np.ndarray, np.ndarray]] = _OrderedDict()
+_TILE_THRESHOLD_PX = 4096
+_TILE_SIZE_PX = 1024
+
+
+def _compute_warp_layout(
+    proc_w: int,
+    proc_h: int,
+    matrix: np.ndarray,
+    points: list[tuple[float, float]],
+    width_m: float,
+    height_m: float,
+    *,
+    target_mm_per_px: float | None = None,
+    max_dimension: int = 8000,
+) -> tuple[np.ndarray, int, int, float, bool] | None:
+    """Compute final homography ``h_total`` (proc undistorted px -> out px) and output geometry."""
+    if len(points) != 4 or width_m <= 0 or height_m <= 0 or proc_w <= 0 or proc_h <= 0:
+        return None
+    h = np.asarray(matrix, dtype=np.float64)
+    if h.shape != (3, 3) or not np.isfinite(h).all():
+        return None
+
+    src_w = [float(h[2, 0] * u + h[2, 1] * v + h[2, 2]) for u, v in points]
+    if min(src_w) < 0 and max(src_w) < 0:
+        h = -h
+        src_w = [-w for w in src_w]
+    min_src_w = min(src_w)
+    if min_src_w <= 1e-9:
+        return None
+
+    mm_per_px = target_mm_per_px
+    if mm_per_px is None or not math.isfinite(mm_per_px) or mm_per_px <= 0.0:
+        cu = float(max(0, proc_w - 1)) / 2.0
+        cv_mid = float(max(0, proc_h - 1)) / 2.0
+        mm_per_px = _local_mm_per_px(h, cu, cv_mid)
+    if mm_per_px is None or not math.isfinite(mm_per_px) or mm_per_px <= 0.0:
+        p_lb, p_rb = points[0], points[1]
+        w_px_fallback = float(np.linalg.norm(np.array(p_rb) - np.array(p_lb)))
+        if w_px_fallback <= 0:
+            return None
+        mm_per_px = (width_m / w_px_fallback) * 1000.0
+
+    px_per_m = 1000.0 / float(mm_per_px)
+    m_to_px = np.array(
+        [[px_per_m, 0.0, 0.0], [0.0, -px_per_m, 0.0], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    h0 = m_to_px @ h
+    w_px = width_m * px_per_m
+    h_px = height_m * px_per_m
+
+    img_corners = [
+        (0.0, 0.0),
+        (float(max(0, proc_w - 1)), 0.0),
+        (float(max(0, proc_w - 1)), float(max(0, proc_h - 1))),
+        (0.0, float(max(0, proc_h - 1))),
+    ]
+    min_img_w = min(float(h[2, 0] * u + h[2, 1] * v + h[2, 2]) for u, v in img_corners)
+
+    use_plane_bounds = True
+    x_min = x_max = y_min = y_max = 0.0
+    if min_img_w > 0.05 * min_src_w:
+        corners = np.float32([[0, 0], [proc_w, 0], [proc_w, proc_h], [0, proc_h]]).reshape(-1, 1, 2)
+        transformed = cv2.perspectiveTransform(corners, h0)
+        if np.isfinite(transformed).all():
+            x_min_c, y_min_c = np.min(transformed[:, 0, :], axis=0)
+            x_max_c, y_max_c = np.max(transformed[:, 0, :], axis=0)
+            span_w_c = float(x_max_c - x_min_c)
+            span_h_c = float(y_max_c - y_min_c)
+            max_plane_dim = max(w_px, h_px)
+            if (
+                span_w_c > 0
+                and span_h_c > 0
+                and span_w_c <= max_plane_dim * 10.0
+                and span_h_c <= max_plane_dim * 10.0
+            ):
+                x_min, x_max = float(x_min_c), float(x_max_c)
+                y_min, y_max = float(y_min_c), float(y_max_c)
+                use_plane_bounds = False
+
+    if use_plane_bounds:
+        margin_x = w_px * 0.2
+        margin_y = h_px * 0.2
+        x_min, x_max = -margin_x, w_px + margin_x
+        y_min, y_max = -h_px - margin_y, margin_y
+
+    span_w = float(x_max - x_min)
+    span_h = float(y_max - y_min)
+    if span_w <= 0 or span_h <= 0 or not np.isfinite(span_w) or not np.isfinite(span_h):
+        return None
+
+    downscale = min(1.0, float(max_dimension) / max(span_w, span_h))
+    clamped = downscale < 1.0 - 1e-9
+    out_w = max(1, int(round(span_w * downscale)))
+    out_h = max(1, int(round(span_h * downscale)))
+    actual_mm_per_px = float(mm_per_px) / downscale
+
+    translation = np.array([[1.0, 0.0, -x_min], [0.0, 1.0, -y_min], [0.0, 0.0, 1.0]], dtype=np.float64)
+    s_mat = np.array([[downscale, 0.0, 0.0], [0.0, downscale, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    h_total = s_mat @ translation @ h0
+    return h_total, out_w, out_h, actual_mm_per_px, clamped
+
+
+def _build_combined_remap_tile(
+    x0: int,
+    y0: int,
+    tw: int,
+    th: int,
+    h_inv: np.ndarray,
+    k_mat: np.ndarray,
+    dist: np.ndarray,
+    p_inv: np.ndarray,
+    src_scale_x: float,
+    src_scale_y: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build fixed-point CV_16SC2 remap maps combining homography inverse + lens distortion."""
+    xs = np.arange(x0, x0 + tw, dtype=np.float64)
+    ys = np.arange(y0, y0 + th, dtype=np.float64)
+    gx, gy = np.meshgrid(xs, ys)
+
+    # Map output px -> undistorted proc px via H^-1
+    denom = h_inv[2, 0] * gx + h_inv[2, 1] * gy + h_inv[2, 2]
+    safe_denom = np.where(np.abs(denom) > 1e-12, denom, 1e-12)
+    ux = (h_inv[0, 0] * gx + h_inv[0, 1] * gy + h_inv[0, 2]) / safe_denom
+    uy = (h_inv[1, 0] * gx + h_inv[1, 1] * gy + h_inv[1, 2]) / safe_denom
+    invalid = np.abs(denom) <= 1e-12
+
+    # Undistorted proc px -> normalized undistorted ray via P^-1
+    nx = p_inv[0, 0] * ux + p_inv[0, 1] * uy + p_inv[0, 2]
+    ny = p_inv[1, 0] * ux + p_inv[1, 1] * uy + p_inv[1, 2]
+    nw = p_inv[2, 0] * ux + p_inv[2, 1] * uy + p_inv[2, 2]
+    safe_nw = np.where(np.abs(nw) > 1e-12, nw, 1e-12)
+    nx = nx / safe_nw
+    ny = ny / safe_nw
+
+    # Project normalized 3D rays through distortion model (cv2.projectPoints supports 4/5/8/12/14 coeffs)
+    pts_3d = np.empty((th * tw, 3), dtype=np.float64)
+    pts_3d[:, 0] = nx.ravel()
+    pts_3d[:, 1] = ny.ravel()
+    pts_3d[:, 2] = 1.0
+    zero_vec = np.zeros(3, dtype=np.float64)
+    projected, _ = cv2.projectPoints(pts_3d, zero_vec, zero_vec, k_mat, dist)
+    proj_xy = projected.reshape(th, tw, 2)
+    map_x = (proj_xy[..., 0] * src_scale_x).astype(np.float32)
+    map_y = (proj_xy[..., 1] * src_scale_y).astype(np.float32)
+    if np.any(invalid):
+        map_x[invalid] = -1.0
+        map_y[invalid] = -1.0
+    return cv2.convertMaps(map_x, map_y, cv2.CV_16SC2)
+
+
+def _get_cached_combined_remap(
+    src_w: int,
+    src_h: int,
+    out_w: int,
+    out_h: int,
+    k_mat: np.ndarray,
+    dist: np.ndarray,
+    p_mat: np.ndarray,
+    h_total: np.ndarray,
+    proc_w: int,
+    proc_h: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    key = (
+        src_w,
+        src_h,
+        out_w,
+        out_h,
+        proc_w,
+        proc_h,
+        k_mat.tobytes(),
+        dist.tobytes(),
+        p_mat.tobytes(),
+        h_total.tobytes(),
+    )
+    with _REMAP_CACHE_LOCK:
+        cached = _REMAP_CACHE.get(key)
+        if cached is not None:
+            _REMAP_CACHE.move_to_end(key)
+            return cached
+
+    h_inv = np.linalg.inv(h_total)
+    p_inv = np.linalg.inv(p_mat)
+    sx = float(src_w) / float(proc_w)
+    sy = float(src_h) / float(proc_h)
+    maps = _build_combined_remap_tile(0, 0, out_w, out_h, h_inv, k_mat, dist, p_inv, sx, sy)
+    with _REMAP_CACHE_LOCK:
+        _REMAP_CACHE[key] = maps
+        _REMAP_CACHE.move_to_end(key)
+        while len(_REMAP_CACHE) > _REMAP_CACHE_MAX:
+            _REMAP_CACHE.popitem(last=False)
+    return maps
+
+
 def warp_image_with_loaded_homography(
     image: np.ndarray,
     matrix: np.ndarray,
@@ -846,7 +1060,10 @@ def warp_image_with_loaded_homography(
     target_mm_per_px: float | None = None,
     max_dimension: int = 8000,
 ) -> tuple[np.ndarray | None, dict[str, Any] | None]:
-    """Undistort ``image`` using bundle metadata and warp it with ``matrix``."""
+    """Undistort ``image`` and warp it with ``matrix`` in a single cached CV_16SC2 remap pass.
+
+    Outputs larger than 4096 px are remapped in 1024x1024 tiles to cap peak RAM usage.
+    """
     img_size_raw = metadata.get("image_size")
     k_raw = metadata.get("camera_matrix")
     dist_raw = metadata.get("distortion_coefficients_k1_k2_p1_p2_k3")
@@ -854,7 +1071,9 @@ def warp_image_with_loaded_homography(
     width_m = metadata.get("plane_width_m")
     height_m = metadata.get("plane_height_m")
     if (
-        not isinstance(img_size_raw, (list, tuple))
+        image is None
+        or image.size == 0
+        or not isinstance(img_size_raw, (list, tuple))
         or len(img_size_raw) < 2
         or k_raw is None
         or dist_raw is None
@@ -864,28 +1083,88 @@ def warp_image_with_loaded_homography(
     ):
         return None, None
 
-    proc_w, proc_h = int(img_size_raw[0]), int(img_size_raw[1])
-    work = image
-    if work.shape[1] != proc_w or work.shape[0] != proc_h:
-        interp = cv2.INTER_AREA if proc_w < work.shape[1] or proc_h < work.shape[0] else cv2.INTER_CUBIC
-        work = cv2.resize(work, (proc_w, proc_h), interpolation=interp)
+    try:
+        proc_w, proc_h = int(img_size_raw[0]), int(img_size_raw[1])
+        pts = [(float(p[0]), float(p[1])) for p in np.asarray(pts_raw, dtype=np.float64).reshape(-1, 2)]
+        layout = _compute_warp_layout(
+            proc_w,
+            proc_h,
+            matrix,
+            pts,
+            float(width_m),
+            float(height_m),
+            target_mm_per_px=target_mm_per_px,
+            max_dimension=max_dimension,
+        )
+        if layout is None:
+            return None, None
+        h_total, out_w, out_h, actual_mm_per_px, clamped = layout
 
-    k_mat = np.asarray(k_raw, dtype=np.float64)
-    p_raw = metadata.get("undistort_camera_matrix")
-    p_mat = np.asarray(p_raw, dtype=np.float64) if p_raw is not None else k_mat
-    dist = np.asarray(dist_raw, dtype=np.float64).ravel()
-    undistorted = cv2.undistort(work, k_mat, dist, None, p_mat)
+        k_mat = np.asarray(k_raw, dtype=np.float64)
+        p_raw = metadata.get("undistort_camera_matrix")
+        p_mat = np.asarray(p_raw, dtype=np.float64) if p_raw is not None else k_mat
+        dist = np.asarray(dist_raw, dtype=np.float64).ravel()
 
-    pts = [(float(p[0]), float(p[1])) for p in np.asarray(pts_raw, dtype=np.float64).reshape(-1, 2)]
-    return warp_full_image_with_scale(
-        undistorted,
-        matrix,
-        pts,
-        float(width_m),
-        float(height_m),
-        target_mm_per_px=target_mm_per_px,
-        max_dimension=max_dimension,
-    )
+        src_h, src_w = image.shape[:2]
+        border_val = (28, 28, 30)
+
+        if max(out_w, out_h) <= _TILE_THRESHOLD_PX:
+            map1, map2 = _get_cached_combined_remap(
+                src_w, src_h, out_w, out_h, k_mat, dist, p_mat, h_total, proc_w, proc_h
+            )
+            warped = cv2.remap(
+                image,
+                map1,
+                map2,
+                interpolation=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=border_val,
+            )
+        else:
+            # Tiled remap keeps peak temporary map RAM under ~20 MB even for 8000x8000 outputs
+            h_inv = np.linalg.inv(h_total)
+            p_inv = np.linalg.inv(p_mat)
+            sx = float(src_w) / float(proc_w)
+            sy = float(src_h) / float(proc_h)
+            channels = image.shape[2] if image.ndim == 3 else 1
+            out_shape = (out_h, out_w, channels) if image.ndim == 3 else (out_h, out_w)
+            warped = np.empty(out_shape, dtype=image.dtype)
+            for y0 in range(0, out_h, _TILE_SIZE_PX):
+                th = min(_TILE_SIZE_PX, out_h - y0)
+                for x0 in range(0, out_w, _TILE_SIZE_PX):
+                    tw = min(_TILE_SIZE_PX, out_w - x0)
+                    t_map1, t_map2 = _build_combined_remap_tile(
+                        x0, y0, tw, th, h_inv, k_mat, dist, p_inv, sx, sy
+                    )
+                    warped[y0 : y0 + th, x0 : x0 + tw] = cv2.remap(
+                        image,
+                        t_map1,
+                        t_map2,
+                        interpolation=cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_CONSTANT,
+                        borderValue=border_val,
+                    )
+
+        return warped, {
+            "mm_per_px": actual_mm_per_px,
+            "width_px": out_w,
+            "height_px": out_h,
+            "clamped": clamped,
+        }
+    except (cv2.error, MemoryError, np.linalg.LinAlgError) as exc:
+        _logger.warning("warp_image_with_loaded_homography failed (%s); falling back to smaller preview", exc)
+        if max_dimension > 2400:
+            return warp_image_with_loaded_homography(
+                image,
+                matrix,
+                metadata,
+                target_mm_per_px=target_mm_per_px,
+                max_dimension=2400,
+            )
+        return None, None
+    except Exception as exc:
+        _logger.warning("warp_image_with_loaded_homography unexpected error: %s", exc)
+        return None, None
 
 
 def format_matrix(matrix: np.ndarray, precision: str = ".8g") -> str:
@@ -1008,7 +1287,11 @@ def warp_full_image_with_scale(
             "height_px": out_h,
             "clamped": clamped,
         }
-    except Exception:
+    except (cv2.error, MemoryError, np.linalg.LinAlgError) as exc:
+        _logger.warning("warp_full_image_with_scale failed: %s", exc)
+        return None, None
+    except Exception as exc:
+        _logger.warning("warp_full_image_with_scale unexpected error: %s", exc)
         return None, None
 
 
@@ -1094,12 +1377,24 @@ def warp_full_image_for_preview(
         out_w = max(1, int(round(span_w * scale)))
         out_h = max(1, int(round(span_h * scale)))
 
+        # Pre-shrink very large inputs before warpPerspective for fast preview responsiveness
+        src_img = image
+        src_scale = 1.0
+        if max(img_h, img_w) > max_dimension * 1.5 and scale < 0.75:
+            src_scale = min(1.0, (float(max_dimension) * 1.25) / float(max(img_h, img_w)))
+            src_img = cv2.resize(
+                image,
+                (max(1, int(round(img_w * src_scale))), max(1, int(round(img_h * src_scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+
         translation = np.array([[1.0, 0.0, -x_min], [0.0, 1.0, -y_min], [0.0, 0.0, 1.0]], dtype=np.float64)
         s_mat = np.array([[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-        h_total = s_mat @ translation @ h0
+        inv_src = np.array([[1.0 / src_scale, 0.0, 0.0], [0.0, 1.0 / src_scale, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        h_total = s_mat @ translation @ h0 @ inv_src
 
         warped = cv2.warpPerspective(
-            image,
+            src_img,
             h_total,
             (out_w, out_h),
             flags=cv2.INTER_LINEAR,
@@ -1107,5 +1402,9 @@ def warp_full_image_for_preview(
             borderValue=(28, 28, 30),
         )
         return warped
-    except Exception:
+    except (cv2.error, MemoryError) as exc:
+        _logger.warning("warp_full_image_for_preview failed: %s", exc)
+        return None
+    except Exception as exc:
+        _logger.warning("warp_full_image_for_preview unexpected error: %s", exc)
         return None

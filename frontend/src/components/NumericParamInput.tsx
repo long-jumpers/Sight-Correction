@@ -5,16 +5,21 @@ export interface NumericValidationOptions {
   allowNegative?: boolean;
 }
 
+const RE_INT = /^\d+$/;
+const RE_INT_NEG = /^-?\d+$/;
+const RE_FLOAT = /^\d+(\.\d+)?$/;
+const RE_FLOAT_NEG = /^-?\d+(\.\d+)?$/;
+
 export function isValidNumericString(
   raw: string,
   options?: NumericValidationOptions
 ): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
-  const sign = options?.allowNegative ? "-?" : "";
+  const allowNeg = Boolean(options?.allowNegative);
   const pattern = options?.integerOnly
-    ? new RegExp(`^${sign}\\d+$`)
-    : new RegExp(`^${sign}\\d+(\\.\\d+)?$`);
+    ? (allowNeg ? RE_INT_NEG : RE_INT)
+    : (allowNeg ? RE_FLOAT_NEG : RE_FLOAT);
   return pattern.test(trimmed) && Number.isFinite(Number(trimmed));
 }
 
@@ -27,7 +32,7 @@ interface NumericParamInputProps
   onValueChange: (nextValue: string) => void;
 }
 
-export const NumericParamInput: React.FC<NumericParamInputProps> = ({
+export const NumericParamInput: React.FC<NumericParamInputProps> = React.memo(({
   value,
   fallbackValue,
   integerOnly = false,
@@ -92,4 +97,4 @@ export const NumericParamInput: React.FC<NumericParamInputProps> = ({
       {...rest}
     />
   );
-};
+});

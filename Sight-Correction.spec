@@ -12,17 +12,8 @@ datas = [
     (str(ROOT / "colab"), "colab"),
 ]
 
-# Include pre-extracted static-ffmpeg binaries (ffmpeg.exe / ffprobe.exe)
-try:
-    import static_ffmpeg
-
-    sf_bin = Path(static_ffmpeg.__file__).resolve().parent / "bin"
-    if sf_bin.is_dir():
-        datas.append((str(sf_bin), "static_ffmpeg/bin"))
-except Exception:
-    pass
-
 datas += collect_data_files("webview")
+# Include static_ffmpeg binaries ONCE (do not manually append static_ffmpeg/bin again)
 datas += collect_data_files("static_ffmpeg")
 
 hiddenimports = [
@@ -32,10 +23,26 @@ hiddenimports = [
     "av",
     "static_ffmpeg",
     "webview",
+    "webview.platforms.edgechromium",
+    "webview.platforms.winforms",
+    "webview.platforms.win32",
     "clr",
     "pythonnet",
 ]
-hiddenimports += collect_submodules("webview")
+
+# Filter webview submodules to Windows-relevant modules only (exclude macOS/Linux/GTK/QT/Android).
+_EXCLUDED_WEBVIEW_PREFIXES = (
+    "webview.platforms.cocoa",
+    "webview.platforms.gtk",
+    "webview.platforms.qt",
+    "webview.platforms.android",
+    "webview.platforms.cef",
+    "webview.platforms.mshtml",
+)
+for _mod in collect_submodules("webview"):
+    if not _mod.startswith(_EXCLUDED_WEBVIEW_PREFIXES):
+        if _mod not in hiddenimports:
+            hiddenimports.append(_mod)
 
 a = Analysis(
     [str(ROOT / "integrated_app.py")],
@@ -46,9 +53,15 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        "tkinter.test",
+        "unittest",
+        "pydoc",
+        "doctest",
+        "test",
+    ],
     noarchive=False,
-    optimize=0,
+    optimize=1,
 )
 
 pyz = PYZ(a.pure)

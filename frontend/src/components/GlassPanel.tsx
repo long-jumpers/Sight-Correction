@@ -40,6 +40,11 @@ export const RevealBox: React.FC<RevealBoxProps> = ({
   }, [onRevealDone]);
 
   useEffect(() => {
+    if (revealState === "pending") {
+      doneNotifiedRef.current = false;
+      setDone(false);
+      return;
+    }
     if (revealState === "done") {
       markDone();
       return;
@@ -96,7 +101,7 @@ export interface GlassPanelProps extends React.HTMLAttributes<HTMLDivElement> {
  * When `revealIndex` is provided, wraps both in `RevealBox` so animation properties
  * stay strictly separated from panel paint layers.
  */
-export const GlassPanel: React.FC<GlassPanelProps> = ({
+export const GlassPanel: React.FC<GlassPanelProps> = React.memo(({
   revealIndex,
   revealState,
   outerClassName = "",
@@ -132,12 +137,12 @@ export const GlassPanel: React.FC<GlassPanelProps> = ({
     <div
       ref={bgRef}
       className={[
-        "glass-bg rounded-2xl",
+        "glass-bg rounded-2xl overflow-hidden",
         isAnimated ? "w-full h-full" : outerClassName,
       ]
         .filter(Boolean)
         .join(" ")}
-      style={isAnimated ? undefined : outerStyle}
+      style={{ contain: "layout style paint", ...(isAnimated ? undefined : outerStyle) }}
     >
       {surfaceNode}
     </div>
@@ -158,4 +163,4 @@ export const GlassPanel: React.FC<GlassPanelProps> = ({
   }
 
   return bgNode;
-};
+});

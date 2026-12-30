@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +24,21 @@ _ARUCO_DICTIONARIES = (
     "DICT_4X4_50", "DICT_4X4_100", "DICT_5X5_50", "DICT_5X5_100",
     "DICT_6X6_50", "DICT_6X6_100", "DICT_7X7_50", "DICT_7X7_100",
 )
+
+_NOISY_STDERR_RE = re.compile(
+    r"^(?:\[(?:hevc|h264|mov,mp4|mp4|mpeg4|vp9|av1|aac|swscaler)\b|"
+    r"\[(?:WARN|INFO):|"
+    r"global\s+\w+\.cpp)|"
+    r"OpenCV\(|"
+    r"mmco:\s*unref|"
+    r"co located POCs unavailable|"
+    r"deprecated pixel format",
+    re.IGNORECASE,
+)
+
+
+def _is_noisy_stderr_line(line: str) -> bool:
+    return bool(_NOISY_STDERR_RE.search(line.strip()))
 
 cv2: Any = None
 np: Any = None
@@ -41,8 +60,14 @@ def _ensure_heavy_imports() -> None:
         from ..core.board import parse_board_spec as _parse_board_spec
         from ..core.board import save_board_image as _save_board_image
         from ..core.calibration import VIDEO_EXTENSIONS as _VIDEO_EXTENSIONS
+        from ..core.calibration import _build_charuco_board as _cal_build_charuco_board
+        from ..core.calibration import _create_detectors as _cal_create_detectors
         from ..core.calibration import build_worker_command as _build_worker_command
         from ..core.calibration import build_worker_config as _build_worker_config
+        from ..core.calibration import (
+            detect_charuco_corners_for_frame as _detect_charuco_corners_for_frame,
+            draw_charuco_corners_overlay as _draw_charuco_corners_overlay,
+        )
         from ..core.calibration_io import (
             evaluate_calibration_diagnostics as _evaluate_calibration_diagnostics,
             load_calibration_file as _load_calibration_file,
@@ -79,8 +104,12 @@ def _ensure_heavy_imports() -> None:
         g["parse_board_spec"] = _parse_board_spec
         g["save_board_image"] = _save_board_image
         g["VIDEO_EXTENSIONS"] = _VIDEO_EXTENSIONS
+        g["build_charuco_board"] = _cal_build_charuco_board
+        g["create_charuco_detectors"] = _cal_create_detectors
         g["build_worker_command"] = _build_worker_command
         g["build_worker_config"] = _build_worker_config
+        g["detect_charuco_corners_for_frame"] = _detect_charuco_corners_for_frame
+        g["draw_charuco_corners_overlay"] = _draw_charuco_corners_overlay
         g["evaluate_calibration_diagnostics"] = _evaluate_calibration_diagnostics
         g["load_calibration_file"] = _load_calibration_file
         g["read_calibration_result"] = _read_calibration_result
@@ -111,8 +140,20 @@ from ..core.settings import SettingsStore, get_section
 from ..paths import APP_DIR, DEFAULT_RESULTS_DIR
 from .colab_cli_launcher import SUPPORTED_RUNTIMES, ColabCliLauncher
 from .colab_client import ColabCancelledError, ColabClient
+from .ffmpeg_locator import ensure_ffmpeg_paths
 from .image_server import ImageServer
 from .video_media_server import VideoMediaServer, probe_video_metadata
+
+_BG_CREATION_FLAGS = (
+    getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+)
+_CUVID_DECODERS = {
+    "hevc": "hevc_cuvid",
+    "h265": "hevc_cuvid",
+    "av1": "av1_cuvid",
+    "h264": "h264_cuvid",
+}
 
 
 def _derive_homography_output_dir(location: Path, *, is_file: bool = False) -> Path:
@@ -172,6 +213,47 @@ def _serialize_calibration_data(data: dict[str, Any], source_path: str = "") -> 
     )
     rmse_diag = diagnostics["rmse"]
     tone_map = {"good": "success", "warn": "warning", "danger": "danger", "neutral": "info"}
+    meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    raw_indices = meta.get("selected_frame_indices")
+    selected_indices: list[int] = []
+    if isinstance(raw_indices, (list, tuple)):
+        selected_indices = sorted(
+            {
+                int(x)
+                for x in raw_indices
+                if isinstance(x, (int, float, np.integer)) and int(x) >= 0
+            }
+        )
+    resolved_source = source_path or str(data.get("source_path", ""))
+    video_file = str(meta.get("video_file") or "").strip()
+    video_path = str(meta.get("video_path") or "").strip()
+    if not video_path and video_file and resolved_source:
+        sibling = Path(resolved_source).parent / video_file
+        if sibling.is_file():
+            video_path = str(sibling)
+    video_exists = bool(video_path and Path(video_path).is_file())
+    candidate_raw = meta.get("candidate_count")
+    candidate_count = (
+        int(candidate_raw) if isinstance(candidate_raw, (int, float, np.integer)) else None
+    )
+    coverage_raw = meta.get("union_coverage")
+    union_coverage = (
+        float(coverage_raw) if isinstance(coverage_raw, (int, float, np.floating)) else None
+    )
+    board_meta = meta.get("board") if isinstance(meta.get("board"), dict) else None
+    raw_corners = meta.get("selected_frame_corners")
+    selected_frame_corners: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_corners, dict):
+        for k, entry in raw_corners.items():
+            if not isinstance(entry, dict):
+                continue
+            pts = entry.get("corners")
+            ids = entry.get("ids")
+            if isinstance(pts, list) and isinstance(ids, list):
+                selected_frame_corners[str(k)] = {
+                    "corners": pts,
+                    "ids": [int(v) for v in ids],
+                }
     return {
         "width": width,
         "height": height,
@@ -184,8 +266,17 @@ def _serialize_calibration_data(data: dict[str, Any], source_path: str = "") -> 
         "fy": float(cm[1, 1]),
         "cx": float(cm[0, 2]),
         "cy": float(cm[1, 2]),
-        "source_path": source_path or str(data.get("source_path", "")),
+        "source_path": resolved_source,
         "diagnostics": diagnostics,
+        "selected_frame_indices": selected_indices,
+        "selected_frame_corners": selected_frame_corners,
+        "selected_count": int(meta.get("selected_count") or len(selected_indices)),
+        "candidate_count": candidate_count,
+        "union_coverage": union_coverage,
+        "video_file": video_file,
+        "video_path": video_path,
+        "video_exists": video_exists,
+        "board": board_meta,
     }
 
 
@@ -237,7 +328,9 @@ class _VideoFrameSession:
         self._height = max(0, int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0))
         self._next_pos = 0
 
-    def read_frame(self, video_path: Path, frame_index: int = 0) -> tuple[np.ndarray, dict[str, Any]]:
+    def read_frame(
+        self, video_path: Path, frame_index: int = 0, *, max_grab_gap: int = 8
+    ) -> tuple[np.ndarray, dict[str, Any]]:
         _ensure_heavy_imports()
         resolved = video_path.resolve()
         with self._lock:
@@ -260,7 +353,7 @@ class _VideoFrameSession:
                 ok, frame = self._cap.read()
                 if ok and frame is not None and frame.size > 0:
                     self._next_pos = target + 1
-            elif self._next_pos < target <= self._next_pos + 8:
+            elif self._next_pos < target <= self._next_pos + max(0, int(max_grab_gap)):
                 step_ok = True
                 for _ in range(target - self._next_pos):
                     if not self._cap.grab():
@@ -348,6 +441,20 @@ class CarryGraphyApi:
         self._image_is_video = False
         self._image_frame_index = 0
         self._video_session = _VideoFrameSession()
+        self._cal_frame_session = _VideoFrameSession()
+        self._cal_corner_cache: OrderedDict[tuple[str, int, tuple[Any, ...]], tuple[Any, Any]] = OrderedDict()
+        self._cal_detector_tls = threading.local()
+        self._cal_corner_lock = threading.Lock()
+        self._cal_stream_lock = threading.Lock()
+        self._cal_stream_gen = 0
+        self._cal_stream_proc: subprocess.Popen[bytes] | None = None
+        self._cal_stream_thread: threading.Thread | None = None
+        self._cal_export_lock = threading.Lock()
+        self._cal_export_active = False
+        self._cal_export_saved = 0
+        self._cal_export_total = 0
+        self._cal_export_proc: subprocess.Popen[bytes] | None = None
+        self._cal_export_cancel = threading.Event()
         self._output_path: Path | None = None
         self._camera_matrix: np.ndarray | None = None
         self._undistort_camera_matrix: np.ndarray | None = None
@@ -366,31 +473,117 @@ class CarryGraphyApi:
         self._verify_metadata: dict[str, Any] = {}
         self._verify_warped_image: np.ndarray | None = None
         self._directories: dict[str, str] = {}
+        # Cache last decoded reference frame (path, mtime_ns, size, frame_index, image, meta)
+        # so Phase 1 -> Phase 2 skips reopening and seeking the video.
+        self._last_ref_frame: tuple[str, int, int, int, np.ndarray, dict[str, Any]] | None = None
+
+        # Throttled event emitter (batches high-frequency logs/progress at 60ms)
+        self._emit_lock = threading.Lock()
+        self._emit_queue: list[tuple[str, dict[str, Any]]] = []
+        self._emit_timer: threading.Timer | None = None
+        self._warmup_started = False
+        self._warm_daemon_proc: subprocess.Popen[str] | None = None
+        self._warm_daemon_lock = threading.Lock()
 
     def set_window(self, window: Any) -> None:
         self._window = window
 
+    def notify_frontend_ready(self) -> dict[str, Any]:
+        """Called by frontend after first paint; triggers delayed low-priority warmup (~2.5s idle)."""
+        if not self._warmup_started:
+            self._warmup_started = True
+            timer = threading.Timer(2.5, self.start_background_warmup)
+            timer.daemon = True
+            timer.start()
+        return {"ok": True}
+
     def start_background_warmup(self) -> None:
+        # Heavy imports are already warmed via wait_warmup(); do NOT spawn a separate Python
+        # daemon subprocess at startup (prevents Defender scan & CPU spike during first 10 seconds).
         threading.Thread(
             target=_ensure_heavy_imports,
             daemon=True,
             name="CarryGraphyHeavyImportWarmup",
         ).start()
 
+    def _ensure_warm_daemon(self) -> None:
+        with self._warm_daemon_lock:
+            if self._warm_daemon_proc is not None and self._warm_daemon_proc.poll() is None:
+                return
+            try:
+                from ..core.calibration import build_worker_daemon_command
+
+                cmd = build_worker_daemon_command()
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+                    subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0
+                )
+                self._warm_daemon_proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=flags,
+                )
+            except Exception:
+                self._warm_daemon_proc = None
+
+    def release_warm_calibration_worker(self) -> dict[str, Any]:
+        """Terminate idle pre-warmed calibration daemon (e.g., when entering heavy video work)."""
+        with self._warm_daemon_lock:
+            proc = self._warm_daemon_proc
+            self._warm_daemon_proc = None
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+            except Exception:
+                pass
+        return {"ok": True}
+
     def wait_warmup(self) -> dict[str, Any]:
         _ensure_heavy_imports()
         return {"ok": True}
+
+    def _flush_emitted_events(self) -> None:
+        with self._emit_lock:
+            self._emit_timer = None
+            batch = self._emit_queue
+            self._emit_queue = []
+        if not batch:
+            return
+        win = self._window
+        if win is None:
+            return
+        stmts = []
+        for event_name, detail in batch:
+            payload = json.dumps(detail, ensure_ascii=False)
+            stmts.append(
+                f"window.dispatchEvent(new CustomEvent({json.dumps(event_name)}, {{ detail: {payload} }}));"
+            )
+        try:
+            win.evaluate_js("\n".join(stmts))
+        except Exception:
+            pass
 
     def _emit_event(self, event_name: str, detail: dict[str, Any]) -> None:
         win = self._window
         if win is None:
             return
-        payload = json.dumps(detail, ensure_ascii=False)
-        js = f"window.dispatchEvent(new CustomEvent({json.dumps(event_name)}, {{ detail: {payload} }}));"
-        try:
-            win.evaluate_js(js)
-        except Exception:
-            pass
+        with self._emit_lock:
+            # Coalesce high-frequency progress events to keep latest only inside each 60ms window
+            if event_name == "calibration:progress":
+                self._emit_queue = [
+                    (ev, d) for (ev, d) in self._emit_queue if ev != "calibration:progress"
+                ]
+            self._emit_queue.append((event_name, detail))
+            if self._emit_timer is None:
+                t = threading.Timer(0.06, self._flush_emitted_events)
+                t.daemon = True
+                self._emit_timer = t
+                t.start()
 
     # ------------------------------------------------------------------
     # Settings & OS helpers
@@ -682,7 +875,19 @@ class CarryGraphyApi:
                 "height": int(h),
             }
         if suffix in VIDEO_EXTENSIONS:
-            return self._video_session.read_frame(media_path, frame_index=frame_index)
+            resolved = media_path.resolve()
+            try:
+                st = resolved.stat()
+                cache_key = (str(resolved).lower(), int(st.st_mtime_ns), int(st.st_size), max(0, int(frame_index)))
+                cached = self._last_ref_frame
+                if cached is not None and cached[:4] == cache_key:
+                    return cached[4], dict(cached[5])
+            except OSError:
+                cache_key = None
+            image, meta = self._video_session.read_frame(media_path, frame_index=frame_index)
+            if cache_key is not None:
+                self._last_ref_frame = (cache_key[0], cache_key[1], cache_key[2], cache_key[3], image, dict(meta))
+            return image, meta
         raise RuntimeError(f"対応していないファイル形式です: {media_path.suffix}")
 
     @staticmethod
@@ -722,6 +927,14 @@ class CarryGraphyApi:
             "preview_url": preview_url,
         }
 
+    def pause_video_picker(self) -> dict[str, Any]:
+        """Pause background video prefetching when the frame picker modal is closed."""
+        try:
+            self.video_media_server.pause_all()
+        except Exception:
+            pass
+        return {"ok": True}
+
     def prepare_video_picker(self, video_path_str: str) -> dict[str, Any]:
         _ensure_heavy_imports()
         raw_path = str(video_path_str or "").strip()
@@ -733,6 +946,7 @@ class CarryGraphyApi:
         if video_path.suffix.lower() not in VIDEO_EXTENSIONS:
             return {"ok": False, "error": f"対応していない動画形式です: {video_path.suffix}"}
         try:
+            self.video_media_server.resume_all()
             info = probe_video_metadata(str(video_path))
             token = self.video_media_server.register_video(
                 info["file_path"],
@@ -926,26 +1140,26 @@ class CarryGraphyApi:
                     "type": "log",
                     "line": (
                         f"採用フレーム: {meta.get('selected_count', '-')} / "
-                        f"候補 {meta.get('candidate_count', '-')} "
-                        f"(和集合カバレッジ {cov_pct:.1f}%)"
+                        f"候補 {meta.get('candidate_count', '-')}（カバレッジ {cov_pct:.1f}%）"
                     ),
                 },
             )
-            k3_fixed_label = "有効" if meta.get("k3_fixed") else "無効"
-            k3_mode_label = "固定 (0)" if meta.get("k3_mode") == "fixed" else "自動"
+            if meta.get("k3_mode") == "fixed":
+                k3_text = "歪み係数 k3: 固定（0）"
+            elif meta.get("k3_fixed"):
+                k3_text = "歪み係数 k3: 自動固定（有効）"
+            else:
+                k3_text = "歪み係数 k3: 自動（自由）"
             self._emit_event(
                 "pywebview:calibration",
-                {
-                    "type": "log",
-                    "line": f"k3 固定 (CALIB_FIX_K3): {k3_fixed_label} (設定: {k3_mode_label})",
-                },
+                {"type": "log", "line": k3_text},
             )
             if meta.get("fallback_used"):
                 self._emit_event(
                     "pywebview:calibration",
                     {
                         "type": "log",
-                        "line": "単調性フォールバック: 使用 (CALIB_FIX_K2 | CALIB_FIX_K3 で再計算)",
+                        "line": "単調性フォールバック: 使用（k2・k3 固定で再計算）",
                     },
                 )
         self._emit_event("pywebview:calibration", {"type": "log", "line": f"保存先: {target_path}"})
@@ -1076,6 +1290,8 @@ class CarryGraphyApi:
             t.start()
             return {"ok": True}
 
+        thumb_cache_dir = Path(tempfile.mkdtemp(prefix="sico_cal_thumbs_"))
+        config["thumb_cache_dir"] = str(thumb_cache_dir)
         command = build_worker_command(config)
 
         def _worker() -> None:
@@ -1102,7 +1318,7 @@ class CarryGraphyApi:
                 )
                 with self._lock:
                     self._calibration_process = proc
-                local_fallback_logged = False
+                logged_stages: set[str] = set()
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
                     line = raw_line.rstrip("\r\n")
@@ -1110,22 +1326,42 @@ class CarryGraphyApi:
                         try:
                             progress = json.loads(line[len("PROGRESS "):])
                         except json.JSONDecodeError:
-                            self._emit_event("pywebview:calibration", {"type": "log", "line": line})
+                            if not _is_noisy_stderr_line(line):
+                                self._emit_event("pywebview:calibration", {"type": "log", "line": line})
                         else:
-                            if not local_fallback_logged and progress.get("stage") == "fallback":
-                                local_fallback_logged = True
-                                self._emit_event(
-                                    "pywebview:calibration",
-                                    {
-                                        "type": "log",
-                                        "line": "単調性チェックのため制約を追加して再計算しています...",
-                                    },
-                                )
+                            stage = str(progress.get("stage") or "")
+                            if stage and stage not in logged_stages:
+                                detail = str(progress.get("detail") or "").strip()
+                                if stage == "scan":
+                                    logged_stages.add(stage)
+                                    self._emit_event(
+                                        "pywebview:calibration",
+                                        {"type": "log", "line": "動画スキャンを開始しました"},
+                                    )
+                                elif stage in {"select", "calibration"} and detail:
+                                    logged_stages.add(stage)
+                                    self._emit_event(
+                                        "pywebview:calibration",
+                                        {"type": "log", "line": detail},
+                                    )
+                                elif stage == "fallback":
+                                    logged_stages.add(stage)
+                                    self._emit_event(
+                                        "pywebview:calibration",
+                                        {
+                                            "type": "log",
+                                            "line": "単調性チェックのため制約を追加して再計算しています...",
+                                        },
+                                    )
                             self._emit_event("pywebview:calibration", {"type": "progress", "progress": progress})
                     elif line.startswith("SUMMARY "):
                         continue
                     elif line:
-                        self._emit_event("pywebview:calibration", {"type": "log", "line": line})
+                        if _is_noisy_stderr_line(line):
+                            continue
+                        clean_line = line[len("ERROR "):].strip() if line.startswith("ERROR ") else line
+                        if clean_line:
+                            self._emit_event("pywebview:calibration", {"type": "log", "line": clean_line})
                 return_code = proc.wait()
                 with self._lock:
                     cancelled = self._calibration_cancelled
@@ -1142,6 +1378,17 @@ class CarryGraphyApi:
                     return
 
                 data = read_calibration_result(output_dir, filename=npz_filename)
+                if thumb_cache_dir.is_dir():
+                    video_path_obj = Path(str(config["video"]))
+                    for jpg_file in thumb_cache_dir.glob("*.jpg"):
+                        try:
+                            idx = int(jpg_file.stem)
+                            slot = self._cal_slot_name(video_path_obj, idx, False, 480)
+                            self.image_server.set_encoded_bytes(
+                                slot, jpg_file.read_bytes(), mime="image/jpeg"
+                            )
+                        except (ValueError, OSError):
+                            continue
                 summary_path = write_calibration_summary(output_dir, data, filename=summary_filename)
                 self._calibration_data = data
                 self._emit_calibration_summary_logs(data, output_dir / npz_filename)
@@ -1165,6 +1412,7 @@ class CarryGraphyApi:
                 else:
                     self._emit_event("pywebview:calibration", {"type": "error", "error": str(exc)})
             finally:
+                shutil.rmtree(thumb_cache_dir, ignore_errors=True)
                 self.video_media_server.resume_all()
 
         threading.Thread(target=_worker, daemon=True, name="CalibrationRunner").start()
@@ -1317,6 +1565,11 @@ class CarryGraphyApi:
         self._image_width = out_w
         self._image_height = out_h
 
+        # Pause background video prefetching while the user selects corners in Phase 2
+        try:
+            self.video_media_server.pause_all()
+        except Exception:
+            pass
         image_url = self.image_server.set_image("undistorted", undistorted, ext=".png")
         return {
             "ok": True,
@@ -1445,6 +1698,10 @@ class CarryGraphyApi:
         )
         self._warped_image = warped
         warped_url = self.image_server.set_image("warped", warped, ext=".png") if warped is not None else ""
+        warped_thumb_url = ""
+        if warped is not None:
+            thumb = self._resize_preview_frame(warped, 1600)
+            warped_thumb_url = self.image_server.set_image("warped_thumb", thumb, ext=".png")
         diagnostics["warped_scale"] = warp_scale_info
 
         return {
@@ -1459,6 +1716,7 @@ class CarryGraphyApi:
             "bundle_path": str(bundle_path),
             "bundle_exists": bundle_path.is_file(),
             "warped_preview_url": warped_url,
+            "warped_thumb_url": warped_thumb_url,
             "diagnostics": diagnostics,
         }
 
@@ -1495,9 +1753,12 @@ class CarryGraphyApi:
             }
         self._warped_image = warped
         warped_url = self.image_server.set_image("warped", warped, ext=".png")
+        thumb = self._resize_preview_frame(warped, 1600)
+        warped_thumb_url = self.image_server.set_image("warped_thumb", thumb, ext=".png")
         return {
             "ok": True,
             "warped_preview_url": warped_url,
+            "warped_thumb_url": warped_thumb_url,
             "warped_scale": warp_scale_info,
         }
 
@@ -1542,11 +1803,6 @@ class CarryGraphyApi:
         if img_path.suffix.lower() not in IMAGE_EXTENSIONS and not is_video:
             return {"ok": False, "error": f"対応していないファイル形式です: {img_path.suffix}"}
 
-        try:
-            image, media_meta = self._load_reference_media(img_path, frame_index=frame_index)
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
         target_raw = str(target_path_str or "").strip()
         if not target_raw:
             cal_src = str(
@@ -1562,7 +1818,7 @@ class CarryGraphyApi:
                 elif cal_path.is_dir():
                     default_dir = str(cal_path)
             default_name = (
-                f"{img_path.stem}_frame{media_meta['frame_index']}_undistorted.png"
+                f"{img_path.stem}_frame{max(0, int(frame_index))}_undistorted.png"
                 if is_video
                 else f"{img_path.stem}_undistorted.png"
             )
@@ -1576,6 +1832,11 @@ class CarryGraphyApi:
             target_raw = str(picked.get("path", ""))
         if not target_raw:
             return {"ok": True, "cancelled": True, "path": ""}
+
+        try:
+            image, media_meta = self._load_reference_media(img_path, frame_index=frame_index)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
         height, width = image.shape[:2]
         cal_w = int(self._calibration_data["width"])
@@ -1755,9 +2016,748 @@ class CarryGraphyApi:
         except OSError as exc:
             return {"ok": False, "error": str(exc)}
 
+    def _cal_board_info(self) -> tuple[dict[str, Any], tuple[Any, ...]]:
+        meta = (
+            self._calibration_data.get("metadata")
+            if isinstance(self._calibration_data, dict)
+            else None
+        )
+        board_meta = meta.get("board") if isinstance(meta, dict) and isinstance(meta.get("board"), dict) else {}
+        board_key = (
+            str(board_meta.get("dictionary") or "DICT_4X4_50"),
+            int(board_meta.get("squares_x") or 7),
+            int(board_meta.get("squares_y") or 5),
+            float(board_meta.get("square_length") or 30.0),
+            float(board_meta.get("marker_length") or 22.0),
+        )
+        return board_meta, board_key
+
+    def _peek_cal_frame_corner_count(self, video_path: Path, frame_index: int) -> int | None:
+        _, board_key = self._cal_board_info()
+        cache_key = (str(video_path.resolve()), int(frame_index), board_key)
+        with self._cal_corner_lock:
+            cached = self._cal_corner_cache.get(cache_key)
+            if cached is None:
+                return None
+            self._cal_corner_cache.move_to_end(cache_key)
+            _, ids = cached
+            return int(len(ids)) if ids is not None else 0
+
+    def _cal_slot_name(self, video_path: Path, frame_index: int, with_overlay: bool, max_dim: int) -> str:
+        try:
+            resolved = str(video_path.resolve())
+            mtime_ns = video_path.stat().st_mtime_ns
+            sig = f"{resolved}::{mtime_ns}"
+        except OSError:
+            sig = str(video_path)
+        h = hashlib.sha1(sig.encode("utf-8", errors="ignore")).hexdigest()[:8]
+        return f"cal_{h}_{int(frame_index)}_{'ov' if with_overlay else 'raw'}_{int(max_dim)}"
+
+    def _saved_cal_corner_entry(self, frame_index: int) -> dict[str, Any] | None:
+        meta = (
+            self._calibration_data.get("metadata")
+            if isinstance(self._calibration_data, dict)
+            else None
+        )
+        raw_corners = meta.get("selected_frame_corners") if isinstance(meta, dict) else None
+        if not isinstance(raw_corners, dict):
+            return None
+        entry = raw_corners.get(str(int(frame_index)))
+        if not isinstance(entry, dict):
+            return None
+        pts = entry.get("corners")
+        ids = entry.get("ids")
+        if not isinstance(pts, list) or not isinstance(ids, list):
+            return None
+        return {"corners": pts, "ids": ids}
+
+    def _get_cal_frame_corners(
+        self, video_path: Path, frame_index: int, frame_bgr: np.ndarray
+    ) -> tuple[np.ndarray | None, np.ndarray | None]:
+        saved = self._saved_cal_corner_entry(frame_index)
+        if saved is not None:
+            pts = saved["corners"]
+            ids = saved["ids"]
+            if len(pts) == 0 or len(ids) == 0:
+                return None, None
+            return (
+                np.asarray(pts, dtype=np.float32).reshape(-1, 1, 2),
+                np.asarray(ids, dtype=np.int32).reshape(-1, 1),
+            )
+        board_meta, board_key = self._cal_board_info()
+        cache_key = (str(video_path.resolve()), int(frame_index), board_key)
+        with self._cal_corner_lock:
+            cached = self._cal_corner_cache.get(cache_key)
+            if cached is not None:
+                self._cal_corner_cache.move_to_end(cache_key)
+                return cached
+        tls_cache: dict[tuple[Any, ...], tuple[Any, Any | None]] | None = getattr(
+            self._cal_detector_tls, "detectors", None
+        )
+        if tls_cache is None:
+            tls_cache = {}
+            self._cal_detector_tls.detectors = tls_cache
+        detectors = tls_cache.get(board_key)
+        if detectors is None:
+            dictionary, board = build_charuco_board(*board_key)
+            detectors = create_charuco_detectors(dictionary, board)
+            tls_cache[board_key] = detectors
+        corners, ids = detect_charuco_corners_for_frame(
+            frame_bgr, board_meta, detectors=detectors
+        )
+        with self._cal_corner_lock:
+            self._cal_corner_cache[cache_key] = (corners, ids)
+            self._cal_corner_cache.move_to_end(cache_key)
+            while len(self._cal_corner_cache) > 256:
+                self._cal_corner_cache.popitem(last=False)
+        return corners, ids
+
+    def _corner_arrays_to_entry(
+        self, corners: np.ndarray | None, ids: np.ndarray | None
+    ) -> dict[str, Any]:
+        if corners is None or ids is None or len(ids) == 0:
+            return {"corners": [], "ids": []}
+        return {
+            "corners": [
+                [round(float(pt[0]), 1), round(float(pt[1]), 1)]
+                for pt in np.asarray(corners, dtype=np.float32).reshape(-1, 2)
+            ],
+            "ids": [int(v) for v in np.asarray(ids).reshape(-1)],
+        }
+
+    def stop_calibration_frames_stream(self) -> dict[str, Any]:
+        with self._cal_stream_lock:
+            self._cal_stream_gen += 1
+            proc = self._cal_stream_proc
+            self._cal_stream_proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        self._cal_frame_session.close()
+        return {"ok": True}
+
+    def _cal_stream_is_current(self, gen: int) -> bool:
+        with self._cal_stream_lock:
+            return self._cal_stream_gen == gen
+
+    def start_calibration_frames_stream(
+        self,
+        video_path_str: str,
+        frame_indices: list[int],
+        max_dim: int = 480,
+    ) -> dict[str, Any]:
+        _ensure_heavy_imports()
+        raw_path = str(video_path_str or "").strip()
+        video_path = Path(raw_path)
+        if not raw_path or not video_path.is_file():
+            return {
+                "ok": False,
+                "video_missing": True,
+                "error": f"動画ファイルが見つかりません: {raw_path}",
+            }
+        # Stop any previous stream before launching a new one
+        self.stop_calibration_frames_stream()
+        with self._cal_stream_lock:
+            self._cal_stream_gen += 1
+            gen = self._cal_stream_gen
+
+        indices = sorted({int(i) for i in (frame_indices or []) if int(i) >= 0})
+        target_max = max(0, int(max_dim))
+        cached_items: list[dict[str, Any]] = []
+        missing: list[int] = []
+        for idx in indices:
+            slot = self._cal_slot_name(video_path, idx, False, target_max)
+            cached_url = self.image_server.get_image_url_if_cached(slot)
+            if cached_url is not None:
+                cached_items.append({"frame_index": idx, "url": cached_url})
+            else:
+                missing.append(idx)
+
+        meta = (
+            self._calibration_data.get("metadata")
+            if isinstance(self._calibration_data, dict)
+            else None
+        )
+        saved_corners = meta.get("selected_frame_corners") if isinstance(meta, dict) else None
+        has_saved_corners = isinstance(saved_corners, dict) and len(saved_corners) > 0
+
+        if not missing and (has_saved_corners or not indices):
+            return {
+                "ok": True,
+                "stream_id": gen,
+                "cached": cached_items,
+                "pending_count": 0,
+                "done": True,
+            }
+
+        def _extract_with_ffmpeg(
+            ffmpeg_path: str,
+            todo: list[int],
+            out_w: int,
+            out_h: int,
+            codec_name: str,
+            use_cuvid: bool,
+        ) -> tuple[int, bool]:
+            expr = "+".join(f"eq(n,{idx})" for idx in todo)
+            vf = f"select='{expr}'"
+            if not use_cuvid:
+                vf += f",scale={out_w}:{out_h}:flags=fast_bilinear"
+
+            script_path: Path | None = None
+            emitted = 0
+            aborted = False
+            batch: list[dict[str, Any]] = []
+            last_flush = time.monotonic()
+
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".txt", delete=False, encoding="utf-8"
+                ) as tf:
+                    tf.write(vf)
+                    script_path = Path(tf.name)
+
+                cmd = [ffmpeg_path, "-nostdin", "-loglevel", "error"]
+                if use_cuvid:
+                    cmd.extend(["-c:v", _CUVID_DECODERS[codec_name], "-resize", f"{out_w}x{out_h}"])
+                else:
+                    cpu_threads = min(4, max(2, (os.cpu_count() or 4) // 4))
+                    cmd.extend(["-threads", str(cpu_threads)])
+                cmd.extend(
+                    [
+                        "-i",
+                        str(video_path),
+                        "-an",
+                        "-sn",
+                        "-dn",
+                        "-filter_script:v",
+                        str(script_path),
+                        "-fps_mode",
+                        "vfr",
+                        "-frames:v",
+                        str(len(todo)),
+                        "-c:v",
+                        "mjpeg",
+                        "-q:v",
+                        "6",
+                        "-f",
+                        "image2pipe",
+                        "pipe:1",
+                    ]
+                )
+
+                buf = bytearray()
+                with subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=_BG_CREATION_FLAGS,
+                ) as proc:
+                    with self._cal_stream_lock:
+                        if self._cal_stream_gen != gen:
+                            proc.kill()
+                            return 0, True
+                        self._cal_stream_proc = proc
+                    try:
+                        assert proc.stdout is not None
+                        fd = proc.stdout.fileno()
+                        while True:
+                            if not self._cal_stream_is_current(gen):
+                                aborted = True
+                                break
+                            chunk = os.read(fd, 65536)
+                            if not chunk:
+                                break
+                            buf.extend(chunk)
+                            while emitted < len(todo):
+                                s_idx = buf.find(b"\xff\xd8")
+                                if s_idx == -1:
+                                    if len(buf) > 1:
+                                        del buf[:-1]
+                                    break
+                                if s_idx > 0:
+                                    del buf[:s_idx]
+                                e_idx = buf.find(b"\xff\xd9", 2)
+                                if e_idx == -1:
+                                    break
+                                jpg = bytes(buf[: e_idx + 2])
+                                del buf[: e_idx + 2]
+                                frame_idx = todo[emitted]
+                                slot = self._cal_slot_name(video_path, frame_idx, False, target_max)
+                                url = self.image_server.set_encoded_bytes(
+                                    slot, jpg, mime="image/jpeg"
+                                )
+                                batch.append({"frame_index": frame_idx, "url": url})
+                                emitted += 1
+                            now = time.monotonic()
+                            if batch and (len(batch) >= 4 or now - last_flush >= 0.08):
+                                if self._cal_stream_is_current(gen):
+                                    self._emit_event(
+                                        "pywebview:cal-frames",
+                                        {"stream_id": gen, "items": batch, "done": False},
+                                    )
+                                batch = []
+                                last_flush = now
+                            if emitted >= len(todo):
+                                break
+                    finally:
+                        with self._cal_stream_lock:
+                            if self._cal_stream_proc is proc:
+                                self._cal_stream_proc = None
+                        if aborted and proc.poll() is None:
+                            proc.kill()
+                        proc.wait()
+                if batch and self._cal_stream_is_current(gen):
+                    self._emit_event(
+                        "pywebview:cal-frames",
+                        {"stream_id": gen, "items": batch, "done": False},
+                    )
+            finally:
+                if script_path is not None:
+                    try:
+                        script_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            return emitted, aborted
+
+        def _worker() -> None:
+            try:
+                if missing and self._cal_stream_is_current(gen):
+                    ffmpeg_path, _ = ensure_ffmpeg_paths()
+                    info = probe_video_metadata(str(video_path))
+                    vid_w = max(1, int(info.get("width") or 1))
+                    vid_h = max(1, int(info.get("height") or 1))
+                    codec_name = str(info.get("codec_name") or "").strip().lower()
+                    longest = max(vid_w, vid_h)
+                    if target_max > 0 and longest > target_max:
+                        scale = target_max / float(longest)
+                        out_w = max(2, int(round(vid_w * scale)) & ~1)
+                        out_h = max(2, int(round(vid_h * scale)) & ~1)
+                    else:
+                        out_w = max(2, vid_w & ~1)
+                        out_h = max(2, vid_h & ~1)
+
+                    try_cuvid = (
+                        codec_name in ("hevc", "h265", "av1")
+                        or (codec_name == "h264" and vid_w * vid_h >= 1_500_000)
+                    ) and codec_name in _CUVID_DECODERS
+
+                    emitted = 0
+                    aborted = False
+                    if try_cuvid:
+                        emitted, aborted = _extract_with_ffmpeg(
+                            ffmpeg_path, missing, out_w, out_h, codec_name, True
+                        )
+                    if not aborted and emitted < len(missing) and self._cal_stream_is_current(gen):
+                        rem = missing[emitted:]
+                        _extract_with_ffmpeg(
+                            ffmpeg_path, rem, out_w, out_h, codec_name, False
+                        )
+
+                # Legacy .npz fallback: single-threaded low-impact corner detection
+                if not has_saved_corners and self._cal_stream_is_current(gen):
+                    corner_batch: dict[str, dict[str, Any]] = {}
+                    try:
+                        for idx in indices:
+                            if not self._cal_stream_is_current(gen):
+                                break
+                            try:
+                                frame, _ = self._cal_frame_session.read_frame(
+                                    video_path, idx, max_grab_gap=150
+                                )
+                                corners, ids = self._get_cal_frame_corners(video_path, idx, frame)
+                                corner_batch[str(idx)] = self._corner_arrays_to_entry(corners, ids)
+                            except Exception:
+                                continue
+                            if len(corner_batch) >= 4:
+                                if self._cal_stream_is_current(gen):
+                                    self._emit_event(
+                                        "pywebview:cal-frames",
+                                        {"stream_id": gen, "items": [], "corners": corner_batch, "done": False},
+                                    )
+                                corner_batch = {}
+                            time.sleep(0.005)
+                        if corner_batch and self._cal_stream_is_current(gen):
+                            self._emit_event(
+                                "pywebview:cal-frames",
+                                {"stream_id": gen, "items": [], "corners": corner_batch, "done": False},
+                            )
+                    finally:
+                        self._cal_frame_session.close()
+            finally:
+                if self._cal_stream_is_current(gen):
+                    self._emit_event(
+                        "pywebview:cal-frames",
+                        {"stream_id": gen, "items": [], "done": True},
+                    )
+
+        thread = threading.Thread(target=_worker, daemon=True, name="CalFramesStream")
+        with self._cal_stream_lock:
+            self._cal_stream_thread = thread
+        thread.start()
+        return {
+            "ok": True,
+            "stream_id": gen,
+            "cached": cached_items,
+            "pending_count": len(missing),
+            "done": False,
+        }
+
+    def get_calibration_frame_preview(
+        self,
+        video_path_str: str,
+        frame_index: int,
+        with_overlay: bool = False,
+        max_dim: int = 480,
+    ) -> dict[str, Any]:
+        _ensure_heavy_imports()
+        raw_path = str(video_path_str or "").strip()
+        video_path = Path(raw_path)
+        if not raw_path or not video_path.is_file():
+            return {
+                "ok": False,
+                "video_missing": True,
+                "error": f"動画ファイルが見つかりません: {raw_path}",
+            }
+        idx = int(frame_index)
+        target_max = max(0, int(max_dim))
+        use_single_slot = target_max > 480
+        # Always store/return raw JPEG; frontend renders ChArUco corners via <svg>.
+        # Use a single reusable slot for high-res Lightbox previews to avoid RAM accumulation.
+        slot = (
+            "cal_frame_lightbox"
+            if use_single_slot
+            else self._cal_slot_name(video_path, idx, False, target_max)
+        )
+        saved_corner = self._saved_cal_corner_entry(idx)
+        if not use_single_slot:
+            cached_url = self.image_server.get_image_url_if_cached(slot)
+            if cached_url is not None and (saved_corner is not None or not with_overlay):
+                return {
+                    "ok": True,
+                    "frame_index": idx,
+                    "url": cached_url,
+                    "corner_count": len(saved_corner["ids"]) if saved_corner else 0,
+                    "corner_data": saved_corner,
+                }
+        try:
+            frame, _ = self._cal_frame_session.read_frame(video_path, idx)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        orig_h, orig_w = frame.shape[:2]
+        display = self._resize_preview_frame(frame, target_max) if target_max > 0 else frame.copy()
+        url = self.image_server.set_image(slot, display, ext=".jpg")
+        corner_data = saved_corner
+        if corner_data is None:
+            try:
+                corners, ids = self._get_cal_frame_corners(video_path, idx, frame)
+                corner_data = self._corner_arrays_to_entry(corners, ids)
+            except Exception:
+                corner_data = None
+        return {
+            "ok": True,
+            "frame_index": idx,
+            "url": url,
+            "width": int(orig_w),
+            "height": int(orig_h),
+            "corner_count": len(corner_data["ids"]) if corner_data else 0,
+            "corner_data": corner_data,
+        }
+
+    def _resolve_cal_frames_export_plan(
+        self, video_path: Path, parent_dir: Path
+    ) -> dict[str, Any]:
+        clean_stem = video_path.stem.strip().rstrip(". ") or "calibration"
+        base_name = f"{clean_stem}_frames"
+        default_dir = parent_dir / base_name
+        has_conflict = default_dir.exists()
+        n = 2
+        while (parent_dir / f"{base_name}_{n}").exists():
+            n += 1
+        next_name = f"{base_name}_{n}"
+        return {
+            "output_dir": str(parent_dir),
+            "has_conflict": has_conflict,
+            "existing_files": [base_name] if has_conflict else [],
+            "default_files": [base_name],
+            "next_suffix": f"_{n}",
+            "next_files": [next_name],
+        }
+
+    def check_calibration_frames_export_conflict(
+        self,
+        video_path_str: str,
+        output_dir_str: str,
+    ) -> dict[str, Any]:
+        raw_video = str(video_path_str or "").strip()
+        raw_out = str(output_dir_str or "").strip()
+        if not raw_video or not raw_out:
+            return {"ok": False, "error": "動画または出力先フォルダが指定されていません。", "has_conflict": False, "existing_files": [], "next_suffix": "_2", "next_files": []}
+        plan = self._resolve_cal_frames_export_plan(Path(raw_video), Path(raw_out))
+        return {"ok": True, **plan}
+
+    def get_calibration_export_status(self) -> dict[str, Any]:
+        with self._cal_export_lock:
+            return {
+                "ok": True,
+                "active": bool(self._cal_export_active),
+                "saved": int(self._cal_export_saved),
+                "total": int(self._cal_export_total),
+            }
+
+    def export_calibration_frames(
+        self,
+        video_path_str: str,
+        frame_indices: list[int],
+        fmt: str = "jpg",
+        with_overlay: bool = True,
+        output_dir_str: str = "",
+        conflict_mode: str = "rename",
+    ) -> dict[str, Any]:
+        _ensure_heavy_imports()
+        raw_path = str(video_path_str or "").strip()
+        video_path = Path(raw_path)
+        if not raw_path or not video_path.is_file():
+            return {
+                "ok": False,
+                "video_missing": True,
+                "error": f"動画ファイルが見つかりません: {raw_path}",
+            }
+        indices = sorted({int(i) for i in (frame_indices or []) if int(i) >= 0})
+        if not indices:
+            return {"ok": False, "error": "保存対象のフレームがありません。"}
+
+        out_raw = str(output_dir_str or "").strip()
+        if not out_raw:
+            cal_src = ""
+            if isinstance(self._calibration_data, dict):
+                cal_src = str(
+                    self._calibration_data.get("source")
+                    or self._calibration_data.get("source_path")
+                    or ""
+                ).strip()
+            default_dir = str(Path(cal_src).parent) if cal_src and Path(cal_src).exists() else str(video_path.parent)
+            picked = self.pick_file("folder", initial_dir=default_dir)
+            if not picked.get("ok"):
+                return picked
+            if picked.get("cancelled"):
+                return {"ok": True, "cancelled": True, "saved_count": 0, "output_dir": ""}
+            out_raw = str(picked.get("path", "")).strip()
+        if not out_raw:
+            return {"ok": True, "cancelled": True, "saved_count": 0, "output_dir": ""}
+
+        parent_dir = Path(out_raw)
+        plan = self._resolve_cal_frames_export_plan(video_path, parent_dir)
+        mode = str(conflict_mode or "rename").strip().lower()
+        if mode == "overwrite":
+            output_dir = parent_dir / plan["default_files"][0]
+        else:
+            folder_name = plan["next_files"][0] if plan["has_conflict"] else plan["default_files"][0]
+            output_dir = parent_dir / folder_name
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {"ok": False, "error": f"出力フォルダを作成できませんでした: {exc}"}
+
+        with self._cal_export_lock:
+            if self._cal_export_active:
+                return {
+                    "ok": False,
+                    "error": "現在一括保存を実行中です。完了までお待ちください。",
+                }
+            self._cal_export_active = True
+            self._cal_export_saved = 0
+            self._cal_export_total = len(indices)
+            self._cal_export_cancel.clear()
+
+        fmt_norm = str(fmt or "jpg").strip().lower()
+        ext = ".png" if fmt_norm == "png" else ".jpg"
+        encode_params = (
+            [cv2.IMWRITE_PNG_COMPRESSION, 1]
+            if ext == ".png"
+            else [cv2.IMWRITE_JPEG_QUALITY, 95]
+        )
+        suffix = "_corners" if with_overlay else ""
+        total = len(indices)
+
+        def _read_exact_into(stream: Any, view: memoryview, size: int) -> bool:
+            pos = 0
+            while pos < size:
+                if self._cal_export_cancel.is_set():
+                    return False
+                chunk = stream.read(size - pos)
+                if not chunk:
+                    return False
+                n = len(chunk)
+                view[pos : pos + n] = chunk
+                pos += n
+            return True
+
+        def _export_worker() -> None:
+            saved_count = 0
+            last_emit = time.monotonic()
+            script_path: Path | None = None
+            try:
+                ffmpeg_path, _ = ensure_ffmpeg_paths()
+                info = probe_video_metadata(str(video_path))
+                vid_w = max(1, int(info.get("width") or 1))
+                vid_h = max(1, int(info.get("height") or 1))
+                frame_bytes = vid_w * vid_h * 3
+                frame_buf = bytearray(frame_bytes)
+                frame_view = memoryview(frame_buf)
+                frame_arr = np.frombuffer(frame_buf, dtype=np.uint8).reshape(
+                    (vid_h, vid_w, 3)
+                )
+
+                # Keep 100% frame-accurate sequential decode without touching GPU (CUVID)
+                # so Windows DWM and WebView2 rendering stay responsive during export.
+                cpu_threads = 2 if (os.cpu_count() or 4) >= 8 else 1
+                expr = "+".join(f"eq(n,{idx})" for idx in indices)
+                vf = f"select='{expr}'"
+                with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".txt", delete=False, encoding="utf-8"
+                ) as tf:
+                    tf.write(vf)
+                    script_path = Path(tf.name)
+
+                cmd = [
+                    ffmpeg_path,
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-threads",
+                    str(cpu_threads),
+                    "-i",
+                    str(video_path),
+                    "-an",
+                    "-sn",
+                    "-dn",
+                    "-filter_script:v",
+                    str(script_path),
+                    "-fps_mode",
+                    "vfr",
+                    "-frames:v",
+                    str(total),
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "bgr24",
+                    "pipe:1",
+                ]
+                emitted = 0
+                with subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=_BG_CREATION_FLAGS,
+                ) as proc:
+                    with self._cal_export_lock:
+                        if self._cal_export_cancel.is_set():
+                            proc.kill()
+                            return
+                        self._cal_export_proc = proc
+                    try:
+                        assert proc.stdout is not None
+                        while emitted < total:
+                            if self._cal_export_cancel.is_set():
+                                break
+                            if not _read_exact_into(proc.stdout, frame_view, frame_bytes):
+                                break
+                            idx = indices[emitted]
+                            out_frame = frame_arr
+                            if with_overlay:
+                                corners, ids = self._get_cal_frame_corners(
+                                    video_path, idx, frame_arr
+                                )
+                                out_frame = draw_charuco_corners_overlay(
+                                    frame_arr, corners, ids
+                                )
+                            ok, buf = cv2.imencode(ext, out_frame, encode_params)
+                            if ok:
+                                filename = f"{video_path.stem}_frame_{idx:06d}{suffix}{ext}"
+                                (output_dir / filename).write_bytes(buf.tobytes())
+                                saved_count += 1
+                                with self._cal_export_lock:
+                                    self._cal_export_saved = saved_count
+                            emitted += 1
+                            now = time.monotonic()
+                            if (
+                                saved_count == total
+                                or emitted % 2 == 0
+                                or now - last_emit >= 0.12
+                            ):
+                                self._emit_event(
+                                    "pywebview:cal-export",
+                                    {
+                                        "type": "progress",
+                                        "saved": saved_count,
+                                        "total": total,
+                                        "output_dir": str(output_dir),
+                                    },
+                                )
+                                last_emit = now
+                            time.sleep(0.015)
+                    finally:
+                        with self._cal_export_lock:
+                            if self._cal_export_proc is proc:
+                                self._cal_export_proc = None
+                        if self._cal_export_cancel.is_set() and proc.poll() is None:
+                            proc.kill()
+                        proc.wait()
+
+                if not self._cal_export_cancel.is_set():
+                    self._emit_event(
+                        "pywebview:cal-export",
+                        {
+                            "type": "done",
+                            "saved_count": saved_count,
+                            "total": total,
+                            "output_dir": str(output_dir),
+                        },
+                    )
+            except Exception as exc:
+                if not self._cal_export_cancel.is_set():
+                    self._emit_event(
+                        "pywebview:cal-export",
+                        {"type": "error", "error": f"保存中にエラーが発生しました: {exc}"},
+                    )
+            finally:
+                if script_path is not None:
+                    try:
+                        script_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                with self._cal_export_lock:
+                    self._cal_export_proc = None
+                    self._cal_export_active = False
+                    self._cal_export_saved = 0
+                    self._cal_export_total = 0
+
+        threading.Thread(target=_export_worker, daemon=True, name="CalFramesExport").start()
+        return {
+            "ok": True,
+            "started": True,
+            "cancelled": False,
+            "total": total,
+            "output_dir": str(output_dir),
+        }
+
     def shutdown(self) -> None:
         self.cancel_calibration()
+        self.stop_calibration_frames_stream()
+        with self._cal_export_lock:
+            self._cal_export_cancel.set()
+            exp_proc = self._cal_export_proc
+            self._cal_export_proc = None
+        if exp_proc is not None and exp_proc.poll() is None:
+            try:
+                exp_proc.kill()
+            except Exception:
+                pass
+        self._last_ref_frame = None
         self._video_session.close()
+        self._cal_frame_session.close()
         self.video_media_server.stop()
         self._colab_launcher.shutdown()
         self.image_server.stop()

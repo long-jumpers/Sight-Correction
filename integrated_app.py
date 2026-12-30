@@ -68,4 +68,8 @@ if __name__ == "__main__":
         from carry_graphy.core.calibration import calibration_worker_entry
 
         raise SystemExit(calibration_worker_entry(sys.argv[2]))
+    if len(sys.argv) == 2 and sys.argv[1] == "--calibration-worker-daemon":
+        from carry_graphy.core.calibration import calibration_worker_daemon_entry
+
+        raise SystemExit(calibration_worker_daemon_entry())
     main()

@@ -72,9 +72,20 @@ def board_pixel_size(spec: BoardSpec) -> tuple[int, int]:
     return int(round(pixel_width)), int(round(pixel_height))
 
 
-def generate_board_image(spec: BoardSpec) -> np.ndarray:
+def generate_board_image(spec: BoardSpec, *, max_preview_dim: int | None = None) -> np.ndarray:
     """Render the board (with a white margin). Raises cv2.error / ValueError."""
-    image_width, image_height = board_pixel_size(spec)
+    if max_preview_dim is not None and max_preview_dim > 0:
+        pw = spec.squares_x * spec.square_length * spec.dpi / 25.4
+        ph = spec.squares_y * spec.square_length * spec.dpi / 25.4
+        if not np.isfinite([pw, ph]).all() or pw < 1 or ph < 1:
+            raise BoardSizeError("指定した設定ではボード画像が大きすぎます。dpiまたはボード寸法を小さくしてください。")
+        scale = min(1.0, float(max_preview_dim) / max(pw, ph))
+        image_width = max(16, int(round(pw * scale)))
+        image_height = max(16, int(round(ph * scale)))
+        margin = max(8, int(round(BOARD_MARGIN_PX * scale)))
+    else:
+        image_width, image_height = board_pixel_size(spec)
+        margin = BOARD_MARGIN_PX
     if not hasattr(cv2, "aruco"):
         raise ValueError("OpenCV ArUcoモジュールがありません。opencv-contrib-pythonを確認してください。")
     dictionary_id = getattr(cv2.aruco, spec.dictionary, None)
@@ -87,7 +98,7 @@ def generate_board_image(spec: BoardSpec) -> np.ndarray:
     image = board.generateImage((image_width, image_height))
     return cv2.copyMakeBorder(
         image,
-        BOARD_MARGIN_PX, BOARD_MARGIN_PX, BOARD_MARGIN_PX, BOARD_MARGIN_PX,
+        margin, margin, margin, margin,
         cv2.BORDER_CONSTANT, value=[255, 255, 255],
     )
 
@@ -108,21 +119,44 @@ def _inject_png_phys(png_bytes: bytes, dpi: int) -> bytes:
     return png_bytes[:insert_at] + phys_chunk + png_bytes[insert_at:]
 
 
+def _write_png_with_phys(output: Path, png_buf: memoryview | bytes, dpi: int) -> None:
+    """Stream PNG buffer to temp file with an injected pHYs chunk (avoids full byte concatenation copies)."""
+    sig = b"\x89PNG\r\n\x1a\n"
+    raw_head = bytes(png_buf[:33])
+    insert_at = -1
+    if raw_head.startswith(sig) and len(raw_head) >= 33:
+        ihdr_len = struct.unpack(">I", raw_head[8:12])[0]
+        cand = 8 + 4 + 4 + ihdr_len + 4
+        if cand <= len(png_buf):
+            insert_at = cand
+
+    tmp_path = output.parent / f".{output.name}.{os.getpid()}.tmp"
+    try:
+        with open(tmp_path, "wb") as fp:
+            if insert_at < 0:
+                fp.write(png_buf)
+            else:
+                ppm = max(1, int(round(float(dpi) / 0.0254)))
+                payload = struct.pack(">IIB", ppm, ppm, 1)
+                crc = zlib.crc32(b"pHYs" + payload) & 0xFFFFFFFF
+                phys_chunk = struct.pack(">I", len(payload)) + b"pHYs" + payload + struct.pack(">I", crc)
+                fp.write(png_buf[:insert_at])
+                fp.write(phys_chunk)
+                fp.write(png_buf[insert_at:])
+        os.replace(tmp_path, output)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def save_board_image(spec: BoardSpec, output: Path) -> np.ndarray:
     if output.suffix.lower() != ".png":
         raise BoardInputError("ボード画像の保存先は .png にしてください。")
     board_pixel_size(spec)  # validate size before heavy work
     image = generate_board_image(spec)
     output.parent.mkdir(parents=True, exist_ok=True)
-    ok, encoded = cv2.imencode(".png", image)
+    ok, encoded = cv2.imencode(".png", image, [cv2.IMWRITE_PNG_COMPRESSION, 1])
     if not ok:
         raise OSError(f"画像を保存できませんでした: {output}")
-    png_bytes = _inject_png_phys(encoded.tobytes(), spec.dpi)
-    tmp_path = output.parent / f".{output.name}.{os.getpid()}.tmp"
-    try:
-        tmp_path.write_bytes(png_bytes)
-        os.replace(tmp_path, output)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    _write_png_with_phys(output, memoryview(encoded), spec.dpi)
     return image

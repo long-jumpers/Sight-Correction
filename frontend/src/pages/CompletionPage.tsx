@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, Download, FolderOpen, Image as ImageIcon, Ruler } from "lucide-react";
 import {
   DiagnosticStatus,
@@ -14,6 +14,7 @@ import { GlassPanel } from "../components/GlassPanel";
 import { useStagedReveal } from "../hooks/useStagedReveal";
 
 interface CompletionPageProps {
+  active?: boolean;
   completion: HomographyCompletion;
   measureSegments: MeasureSegment[];
   onChangeMeasureSegments: React.Dispatch<React.SetStateAction<MeasureSegment[]>>;
@@ -46,6 +47,7 @@ const fmtSigned = (value: number, digits: number) =>
   `${value >= 0 ? "+" : ""}${value.toFixed(digits)}`;
 
 export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
+  active = true,
   completion,
   measureSegments,
   onChangeMeasureSegments,
@@ -60,12 +62,16 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
   const [dragImage, setDragImage] = useState(false);
   const [testImagePath, setTestImagePath] = useState("");
   const [previewUrl, setPreviewUrl] = useState(completion.warped_preview_url || "");
+  const [thumbUrl, setThumbUrl] = useState(
+    completion.warped_thumb_url || completion.warped_preview_url || ""
+  );
   const [warpedScale, setWarpedScale] = useState(completion.diagnostics?.warped_scale ?? null);
   const [measureOpen, setMeasureOpen] = useState(false);
-  const revealState = useStagedReveal();
+  const revealState = useStagedReveal(2, active);
 
   useEffect(() => {
     setPreviewUrl(completion.warped_preview_url || "");
+    setThumbUrl(completion.warped_thumb_url || completion.warped_preview_url || "");
     setWarpedScale(completion.diagnostics?.warped_scale ?? null);
   }, [completion]);
 
@@ -74,9 +80,12 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
   }, [completion.output_path, completion.matrix_text]);
 
   useEffect(() => {
-    if (previewUrl) {
+    if (!previewUrl) return;
+    // Defer MeasureModal ImageBitmap preload until after Phase 4 box-reveal finishes (500ms)
+    const timer = window.setTimeout(() => {
       preloadMeasureImage(previewUrl);
-    }
+    }, 500);
+    return () => window.clearTimeout(timer);
   }, [previewUrl]);
 
   const applyTestImage = async (path: string) => {
@@ -92,6 +101,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
         return;
       }
       setPreviewUrl(res.warped_preview_url);
+      setThumbUrl(res.warped_thumb_url || res.warped_preview_url);
       setWarpedScale(res.warped_scale);
       onAppliedTestImage(res.warped_preview_url, res.warped_scale);
       onNotify("確認用画像へ歪み補正・ホモグラフィ変換を適用しました", "success");
@@ -100,12 +110,21 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
     }
   };
 
+  const applyTestImageRef = useRef(applyTestImage);
+  applyTestImageRef.current = applyTestImage;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const measureOpenRef = useRef(measureOpen);
+  measureOpenRef.current = measureOpen;
+  const handleCloseMeasure = useCallback(() => setMeasureOpen(false), []);
+
   useEffect(() => {
     return subscribeFileDrops((paths) => {
+      if (!activeRef.current || measureOpenRef.current) return;
       for (const p of paths) {
         const low = p.toLowerCase();
         if (IMAGE_EXTS.some((ext) => low.endsWith(ext))) {
-          void applyTestImage(p);
+          void applyTestImageRef.current(p);
           return;
         }
       }
@@ -202,7 +221,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
               if (f?.path) void applyTestImage(f.path);
             }}
             className={[
-              "btn-dropzone group flex-1 min-h-[140px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden transition-all duration-150 cursor-pointer",
+              "btn-dropzone group flex-1 min-h-[140px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2.5 overflow-hidden transition-[background-color,border-color] duration-150 cursor-pointer",
               dragImage
                 ? "border-blue-500 bg-blue-500/10"
                 : "border-slate-400/40 bg-white/35 hover:bg-white/60 hover:border-blue-400",
@@ -212,9 +231,11 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
               <div className="text-[13px] font-medium text-slate-600">変換プレビューを生成中...</div>
             ) : hasPreview ? (
               <img
-                src={previewUrl}
+                key={thumbUrl || previewUrl}
+                src={thumbUrl || previewUrl}
                 alt="ホモグラフィ変換プレビュー"
-                className="max-h-full max-w-full object-contain rounded-lg shadow-sm"
+                decoding="async"
+                className="max-h-full max-w-full object-contain rounded-lg shadow-sm animate-media-thumb-in"
               />
             ) : (
               <div className="text-center space-y-1.5">
@@ -223,9 +244,6 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
                 </div>
                 <div className="text-[14px] font-semibold text-slate-800">
                   確認用画像を読み込む
-                </div>
-                <div className="text-[12px] text-slate-600">
-                  ここにドラッグ＆ドロップするか、クリックして選択
                 </div>
                 <div className="text-[11px] text-slate-400">PNG / JPG / BMP / TIFF</div>
               </div>
@@ -511,7 +529,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
               {copied ? "コピー済み" : "コピー"}
             </button>
           </div>
-          <pre className="mt-2.5 rounded-xl glass-subtle px-4 py-3 text-[13px] font-mono tabular-nums text-slate-900 overflow-x-auto">
+          <pre className="mt-2.5 rounded-xl glass-subtle px-4 py-3 text-[13px] font-mono tabular-nums text-slate-900 overflow-x-auto select-text">
             {completion.matrix_text}
           </pre>
         </GlassPanel>
@@ -552,7 +570,7 @@ export const CompletionPage: React.FC<CompletionPageProps> = React.memo(({
           segments={measureSegments}
           onChangeSegments={onChangeMeasureSegments}
           onNotify={onNotify}
-          onClose={() => setMeasureOpen(false)}
+          onClose={handleCloseMeasure}
         />
       )}
     </div>

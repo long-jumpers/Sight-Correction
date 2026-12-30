@@ -147,12 +147,19 @@ def calibration_output_paths(output_dir: Path, suffix: str = "") -> tuple[Path, 
 def resolve_calibration_output_plan(output_dir: Path) -> dict[str, Any]:
     """Check default calibration output files and propose the next free numbered suffix."""
     default_npz, default_txt = calibration_output_paths(output_dir, "")
-    existing = [p.name for p in (default_npz, default_txt) if p.exists()]
+    names: set[str] = set()
+    try:
+        with os.scandir(output_dir) as it:
+            for entry in it:
+                names.add(entry.name)
+    except OSError:
+        pass
+    existing = [p.name for p in (default_npz, default_txt) if p.name in names]
     idx = 2
     while True:
         suffix = f"_{idx}"
         cand_npz, cand_txt = calibration_output_paths(output_dir, suffix)
-        if not cand_npz.exists() and not cand_txt.exists():
+        if cand_npz.name not in names and cand_txt.name not in names:
             break
         idx += 1
     return {

@@ -4,23 +4,27 @@ export type RevealState = "pending" | "active" | "done";
 
 /**
  * Stages page mount and animation start across `frames` animation frames (default: 2)
- * so React DOM creation, layout, and `will-change` layer promotion complete before
- * the CSS `box-reveal` clock begins at t = 0.
+ * so React DOM creation, layout, and layer promotion complete before `box-reveal` begins.
+ * When `active` flips back to `true` on kept-alive tabs, replays the reveal animation cleanly.
  */
-export function useStagedReveal(frames: 1 | 2 = 2): RevealState {
-  const [state, setState] = useState<RevealState>(() => {
-    if (
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    ) {
-      return "done";
-    }
-    return "pending";
-  });
+export function useStagedReveal(frames: 1 | 2 = 2, active = true): RevealState {
+  const prefersReduced = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const [state, setState] = useState<RevealState>(() => (prefersReduced() ? "done" : "pending"));
 
   useEffect(() => {
-    if (state !== "pending") return;
+    if (prefersReduced()) {
+      setState("done");
+      return;
+    }
+    if (!active) {
+      setState("pending");
+      return;
+    }
+    setState("pending");
     let raf1 = 0;
     let raf2 = 0;
     raf1 = window.requestAnimationFrame(() => {
@@ -36,7 +40,7 @@ export function useStagedReveal(frames: 1 | 2 = 2): RevealState {
       if (raf1) window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
     };
-  }, [state, frames]);
+  }, [active, frames]);
 
   return state;
 }

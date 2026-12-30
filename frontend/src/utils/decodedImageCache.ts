@@ -8,10 +8,11 @@ interface CacheEntry {
   retired: boolean;
 }
 
-const MAX_SLOTS = 3;
+const MAX_SLOTS = 6;
 const slotCache = new Map<string, CacheEntry>();
 const entryBySource = new Map<DecodedSource, CacheEntry>();
 const pendingDecodes = new Map<string, Promise<DecodedSource>>();
+const pendingControllers = new Map<string, AbortController>();
 const latestRequestedUrlBySlot = new Map<string, string>();
 
 function closeIfBitmap(src: DecodedSource | null | undefined): void {
@@ -39,6 +40,17 @@ function retireEntry(entry: CacheEntry): void {
     slotCache.delete(entry.slotKey);
   }
   finalizeEntryIfUnused(entry);
+}
+
+function abortSlotPending(slotKey: string, exceptUrl?: string): void {
+  const ctrl = pendingControllers.get(slotKey);
+  if (ctrl) {
+    const latest = latestRequestedUrlBySlot.get(slotKey);
+    if (!exceptUrl || latest !== exceptUrl) {
+      ctrl.abort();
+      pendingControllers.delete(slotKey);
+    }
+  }
 }
 
 function storeSlotEntry(slotKey: string, url: string, source: DecodedSource): CacheEntry {
@@ -83,7 +95,6 @@ export function getCachedDecodedImage(url: string): DecodedSource | null {
   if (!entry || entry.retired || entry.url !== url) {
     return null;
   }
-  // Refresh LRU order
   slotCache.delete(slotKey);
   slotCache.set(slotKey, entry);
   return entry.source;
@@ -111,6 +122,7 @@ export function releaseDecodedImage(source: DecodedSource | null | undefined): v
 export function clearDecodedImageSlot(urlOrSlot: string): void {
   if (!urlOrSlot) return;
   const slotKey = getImageSlotKey(urlOrSlot);
+  abortSlotPending(slotKey);
   latestRequestedUrlBySlot.delete(slotKey);
   const entry = slotCache.get(slotKey);
   if (entry) {
@@ -129,25 +141,27 @@ export function loadAndDecodeImage(url: string): Promise<DecodedSource> {
   if (existing) return existing;
 
   const slotKey = getImageSlotKey(url);
+  abortSlotPending(slotKey, url);
   latestRequestedUrlBySlot.set(slotKey, url);
+
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  if (controller) {
+    pendingControllers.set(slotKey, controller);
+  }
+
   const task = (
     typeof createImageBitmap === "function"
-      ? fetch(url)
+      ? fetch(url, controller ? { signal: controller.signal } : undefined)
           .then((res) => {
-            if (!res.ok) throw new Error("Failed to fetch image");
+            if (!res.ok) throw new Error(`Failed to fetch image (${res.status})`);
             return res.blob();
           })
-          .then((blob) => createImageBitmap(blob))
-          .catch(
-            () =>
-              new Promise<DecodedSource>((resolve, reject) => {
-                const fallback = new Image();
-                fallback.crossOrigin = "anonymous";
-                fallback.onload = () => resolve(fallback);
-                fallback.onerror = () => reject(new Error("Failed to load image"));
-                fallback.src = url;
-              })
-          )
+          .then((blob) => {
+            if (latestRequestedUrlBySlot.get(slotKey) !== url) {
+              throw new DOMException("Superseded", "AbortError");
+            }
+            return createImageBitmap(blob);
+          })
       : new Promise<DecodedSource>((resolve, reject) => {
           const img = new Image();
           img.crossOrigin = "anonymous";
@@ -159,13 +173,16 @@ export function loadAndDecodeImage(url: string): Promise<DecodedSource> {
     .then((decoded) => {
       if (latestRequestedUrlBySlot.get(slotKey) !== url) {
         closeIfBitmap(decoded);
-        throw new Error("Superseded by newer image version");
+        return decoded;
       }
       storeSlotEntry(slotKey, url, decoded);
       return decoded;
     })
     .finally(() => {
       pendingDecodes.delete(url);
+      if (controller && pendingControllers.get(slotKey) === controller) {
+        pendingControllers.delete(slotKey);
+      }
     });
 
   pendingDecodes.set(url, task);
@@ -173,6 +190,6 @@ export function loadAndDecodeImage(url: string): Promise<DecodedSource> {
 }
 
 export function preloadDecodedImage(url: string): void {
-  if (!url) return;
-  void loadAndDecodeImage(url).catch(() => {});
+  if (!url || getCachedDecodedImage(url) || pendingDecodes.has(url)) return;
+  void loadAndDecodeImage(url).catch(() => undefined);
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { FolderOpen, X } from "lucide-react";
 import { BoardForm, CalibrationForm, waitForApi } from "../api/bridge";
 import { useModalPresence } from "../hooks/useModalPresence";
+import { GlassSelect } from "./GlassSelect";
 import { NumericParamInput } from "./NumericParamInput";
 import { ScrollablePathInput } from "./ScrollablePath";
 
@@ -136,9 +137,6 @@ export const BoardModal: React.FC<BoardModalProps> = React.memo(({
         <div className="px-6 py-4 border-b border-white/60 flex items-center justify-between">
           <div>
             <h2 className="text-[17px] font-bold text-slate-900">ChArUco ボード作成</h2>
-            <p className="text-[12px] text-slate-600 mt-0.5">
-              キャリブレーション用の印刷向け PNG ボードを生成します
-            </p>
           </div>
           <button
             type="button"
@@ -159,7 +157,7 @@ export const BoardModal: React.FC<BoardModalProps> = React.memo(({
                 fallbackValue={fallbackCalibration.squares_x}
                 integerOnly
                 onValueChange={(nextValue) => onChangeCalibration({ squares_x: nextValue })}
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
               />
             </label>
             <label className="text-[12px] font-medium text-slate-700">
@@ -169,7 +167,7 @@ export const BoardModal: React.FC<BoardModalProps> = React.memo(({
                 fallbackValue={fallbackCalibration.squares_y}
                 integerOnly
                 onValueChange={(nextValue) => onChangeCalibration({ squares_y: nextValue })}
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
               />
             </label>
             <label className="text-[12px] font-medium text-slate-700">
@@ -178,7 +176,7 @@ export const BoardModal: React.FC<BoardModalProps> = React.memo(({
                 value={calibration.square_length}
                 fallbackValue={fallbackCalibration.square_length}
                 onValueChange={(nextValue) => onChangeCalibration({ square_length: nextValue })}
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
               />
             </label>
             <label className="text-[12px] font-medium text-slate-700">
@@ -187,23 +185,20 @@ export const BoardModal: React.FC<BoardModalProps> = React.memo(({
                 value={calibration.marker_length}
                 fallbackValue={fallbackCalibration.marker_length}
                 onValueChange={(nextValue) => onChangeCalibration({ marker_length: nextValue })}
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
               />
             </label>
-            <label className="text-[12px] font-medium text-slate-700">
-              ArUco 辞書
-              <select
+            <div className="block">
+              <div className="text-[12px] font-medium text-slate-700">ArUco 辞書</div>
+              <GlassSelect
+                size="md"
                 value={calibration.dictionary}
-                onChange={(e) => onChangeCalibration({ dictionary: e.target.value })}
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-              >
-                {dictionaries.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={dictionaries}
+                onChange={(v) => onChangeCalibration({ dictionary: v })}
+                className="mt-1 w-full"
+                ariaLabel="ArUco 辞書"
+              />
+            </div>
             <label className="text-[12px] font-medium text-slate-700">
               解像度 (DPI)
               <NumericParamInput
@@ -211,7 +206,7 @@ export const BoardModal: React.FC<BoardModalProps> = React.memo(({
                 fallbackValue={fallbackBoard.dpi}
                 integerOnly
                 onValueChange={(nextValue) => onChangeBoard({ dpi: nextValue })}
-                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                className="mt-1 block w-full rounded-xl glass-subtle px-3 py-2 text-[13px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
               />
             </label>
           </div>
@@ -240,6 +235,7 @@ export const BoardModal: React.FC<BoardModalProps> = React.memo(({
               <img
                 src={previewUrl}
                 alt="生成された ChArUco ボード"
+                decoding="async"
                 className="max-h-60 w-auto rounded-lg border border-white/80 bg-white shadow-sm"
               />
               {previewSize && (

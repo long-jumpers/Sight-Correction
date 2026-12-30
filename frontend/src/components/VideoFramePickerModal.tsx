@@ -40,7 +40,7 @@ function formatTimecode(frameIndex: number, fps: number): string {
   return `${String(mins).padStart(2, "0")}:${secs.toFixed(2).padStart(5, "0")}`;
 }
 
-export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
+export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = React.memo(({
   open,
   videoPath,
   initialFrameIndex,
@@ -67,6 +67,19 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
   } | null>(null);
   const [initializing, setInitializing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [streamReady, setStreamReady] = useState(false);
+
+  // Keep open animation (200ms) completely free of FastFrameBuffer / audio loading
+  useEffect(() => {
+    if (!open) {
+      setStreamReady(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setStreamReady(true);
+    }, 210);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -89,6 +102,14 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
   const fallbackTimerRef = useRef<number | null>(null);
   const fallbackFetchRef = useRef<AbortController | null>(null);
   const lastProgressCountRef = useRef(-1);
+  const initialFrameIndexRef = useRef(initialFrameIndex);
+  initialFrameIndexRef.current = initialFrameIndex;
+  const initialFrameCountRef = useRef(initialFrameCount);
+  initialFrameCountRef.current = initialFrameCount;
+  const initialFpsRef = useRef(initialFps);
+  initialFpsRef.current = initialFps;
+  const preloadedSessionRef = useRef(preloadedSession);
+  preloadedSessionRef.current = preloadedSession;
 
   const clampFrame = useCallback((idx: number, count: number) => {
     const rounded = Math.round(Number.isFinite(idx) ? idx : 0);
@@ -315,8 +336,16 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
   const handleConfirm = useCallback(() => {
     isPlayingRef.current = false;
     setIsPlaying(false);
+    const inputEl = frameInputRef.current;
+    if (inputEl && document.activeElement === inputEl) {
+      const parsed = Number(inputEl.value);
+      if (Number.isFinite(parsed)) {
+        const next = clampFrame(parsed, frameCountRef.current);
+        draftIndexRef.current = next;
+      }
+    }
     onConfirm(draftIndexRef.current);
-  }, [onConfirm]);
+  }, [onConfirm, clampFrame]);
 
   // Initialize / resolve session when modal opens
   useEffect(() => {
@@ -346,20 +375,21 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
     lastDrawnFrameRef.current = -1;
     lastDrawnIsExactRef.current = false;
 
-    const initialCount = initialFrameCount > 0 ? initialFrameCount : 0;
+    const initialCount = initialFrameCountRef.current > 0 ? initialFrameCountRef.current : 0;
     frameCountRef.current = initialCount;
     setFrameCount(initialCount);
-    fpsRef.current = initialFps;
-    setFps(initialFps);
-    const clampedInit = clampFrame(initialFrameIndex, initialCount);
+    fpsRef.current = initialFpsRef.current;
+    setFps(initialFpsRef.current);
+    const clampedInit = clampFrame(initialFrameIndexRef.current, initialCount);
     draftIndexRef.current = clampedInit;
     setDraftIndex(clampedInit);
     setFrameInput(String(clampedInit));
 
+    const preloaded = preloadedSessionRef.current;
     const matchedPreload =
-      preloadedSession &&
-      normalizePath(preloadedSession.file_path) === normalizePath(videoPath)
-        ? preloadedSession
+      preloaded &&
+      normalizePath(preloaded.file_path) === normalizePath(videoPath)
+        ? preloaded
         : null;
 
     if (matchedPreload) {
@@ -387,11 +417,11 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
         setErrorMsg(err instanceof Error ? err.message : String(err));
         setInitializing(false);
       });
-  }, [open, videoPath, initialFrameIndex, initialFrameCount, initialFps, preloadedSession, clampFrame, cancelFineSettle]);
+  }, [open, videoPath, clampFrame, cancelFineSettle]);
 
-  // Attach FastFrameBuffer when session is ready and canvas is mounted
+  // Attach FastFrameBuffer when session is ready and open animation has completed
   useEffect(() => {
-    if (!open || !rendered || !session) return;
+    if (!open || !rendered || !session || !streamReady) return;
 
     const count = Math.max(0, session.frame_count || 0);
     if (count > 0) {
@@ -488,12 +518,15 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
       cancelFineSettle();
       fallbackFetchRef.current?.abort();
       fallbackFetchRef.current = null;
-      buf.dispose();
       if (bufferRef.current === buf) {
         bufferRef.current = null;
       }
+      // Defer ImageBitmap.close() until the 190ms close animation finishes
+      window.setTimeout(() => {
+        buf.dispose();
+      }, 200);
     };
-  }, [open, rendered, session, clampFrame, paintBitmapToCanvas, cancelFineSettle, fetchSingleFrameFallback, syncDomReadout]);
+  }, [open, rendered, session, streamReady, clampFrame, paintBitmapToCanvas, cancelFineSettle, fetchSingleFrameFallback, syncDomReadout]);
 
   // Audio-Master-Clock + Cached Canvas Playback (~24fps dynamic scrub step, zero React re-renders per frame)
   const prevPlayingRef = useRef(false);
@@ -710,6 +743,7 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
             "pointer-events-auto glass-modal rounded-3xl w-[920px] max-w-[94vw] max-h-[90vh] flex flex-col overflow-hidden transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
             visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4",
           ].join(" ")}
+          style={{ willChange: "transform, opacity" }}
           onClick={(e) => e.stopPropagation()}
         >
           {/* Header */}
@@ -759,7 +793,7 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
                 }}
               />
 
-              {session?.has_audio && session.audio_url && (
+              {streamReady && session?.has_audio && session.audio_url && (
                 <audio
                   ref={audioRef}
                   key={session.token}
@@ -920,7 +954,7 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
                         commitFrameInput();
                       }
                     }}
-                    className="w-20 rounded-lg glass-subtle px-2 py-1 text-right text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    className="w-20 rounded-lg glass-subtle px-2 py-1 text-right text-[12px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
                   />
                   <span className="text-slate-500">
                     / {frameCount > 0 ? (frameCount - 1).toLocaleString() : "?"}
@@ -960,4 +994,4 @@ export const VideoFramePickerModal: React.FC<VideoFramePickerModalProps> = ({
     </>,
     document.body
   );
-};
+});

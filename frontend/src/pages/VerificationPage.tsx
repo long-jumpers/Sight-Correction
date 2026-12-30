@@ -290,17 +290,22 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
     modalEl.style.transition = "none";
     modalEl.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
     modalEl.style.borderRadius = `${Math.round(16 / Math.min(sx, sy))}px`;
-    void modalEl.offsetWidth;
 
-    const raf = window.requestAnimationFrame(() => {
-      modalEl.style.transition =
-        "transform 360ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 360ms ease";
-      modalEl.style.transform = "translate3d(0px, 0px, 0) scale(1, 1)";
-      modalEl.style.borderRadius = "16px";
-      setDataModalPhase("open");
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        modalEl.style.transition =
+          "transform 360ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 360ms ease";
+        modalEl.style.transform = "translate3d(0px, 0px, 0) scale(1, 1)";
+        modalEl.style.borderRadius = "16px";
+        setDataModalPhase("open");
+      });
     });
 
-    return () => window.cancelAnimationFrame(raf);
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
   }, [dataModalPhase]);
 
   useEffect(() => {
@@ -1553,7 +1558,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
                     {copiedMatrix ? "コピー済み" : "コピー"}
                   </button>
                 </div>
-                <pre className="mt-2.5 rounded-xl bg-white/60 px-4 py-3 text-[12px] font-mono tabular-nums text-slate-900 overflow-x-auto">
+                <pre className="mt-2.5 rounded-xl bg-white/60 px-4 py-3 text-[12px] font-mono tabular-nums text-slate-900 overflow-x-auto select-text">
                   {state.data.matrix_text}
                 </pre>
               </div>
@@ -1665,7 +1670,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
                           }
                         }}
                         placeholder="統合ファイルのパスを入力 または 参照から選択（.npz / .npy）"
-                        className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-2 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                        className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-2 text-[12px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
                       />
                       <button
                         type="button"
@@ -1717,7 +1722,7 @@ export const VerificationPage: React.FC<VerificationPageProps> = React.memo(({
                           }
                         }}
                         placeholder="PNG / JPG / BMP / TIFF / MP4 / AVI / MOV / MKV"
-                        className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-2 text-[12px] font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                        className="flex-1 min-w-0 rounded-xl glass-subtle px-3 py-2 text-[12px] font-mono text-slate-900 focus:outline-none focus:border-blue-400/75"
                       />
                       <button
                         type="button"
